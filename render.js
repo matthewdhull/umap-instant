@@ -234,6 +234,21 @@ const FRAMES_AHEAD = 2;   // frames the page may have queued on the GPU before f
 const BLEND = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } };
 const ADD = { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'one', dstFactor: 'one' } };
 
+// The box a map is framed in, for every dataset alike: each axis's 1st to 99th percentile range (from up to 20,000 sampled
+// points), widened toward the true lowest and highest point by at most a quarter of that range on each side. A map with no
+// strays fits whole, as before; a handful of far strays (California housing: 17 of 16,640 blocks stretched the width from
+// 19 to 93 units) no longer shrink the rest into a corner. Strays outside the box stay on the map, a pan or zoom away.
+export function frameBox(xy) {
+  const n = xy.length >> 1, step = Math.max(1, Math.floor(n / 20000)), xs = [], ys = [];
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (let i = 0; i < n; i++) { const x = xy[2 * i], y = xy[2 * i + 1]; if (!Number.isFinite(x) || !Number.isFinite(y)) continue; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (i % step === 0) { xs.push(x); ys.push(y); } }
+  if (!xs.length) return { cx: 0, cy: 0, extent: 1 };
+  xs.sort((a, b) => a - b); ys.sort((a, b) => a - b);
+  const q = (a, f) => a[Math.min(a.length - 1, Math.floor(f * (a.length - 1)))];
+  const axis = (a, lo, hi) => { const l = q(a, 0.01), h = q(a, 0.99), r = (h - l) * 0.25; return [Math.max(lo, l - r), Math.min(hi, h + r)]; };
+  const [bx0, bx1] = axis(xs, x0, x1), [by0, by1] = axis(ys, y0, y1);
+  return { cx: (bx0 + bx1) / 2, cy: (by0 + by1) / 2, extent: Math.max(1e-6, bx1 - bx0, by1 - by0) };
+}
 export class PointRenderer {
   constructor(device, canvas, engine, data) {
     this.device = device; this.canvas = canvas; this.data = data; this.engine = engine;
@@ -372,9 +387,8 @@ export class PointRenderer {
   setScores(scores) { this.device.queue.writeBuffer(this.scoreBuf, 0, scores); }
   setHighlight(ids, kinds) { this.hlCount = Math.min(ids.length, 65536); if (this.hlCount) { this.device.queue.writeBuffer(this.hlIds, 0, Uint32Array.from(ids.slice(0, this.hlCount))); this.device.queue.writeBuffer(this.hlKinds, 0, Uint32Array.from(kinds.slice(0, this.hlCount))); } }
   fitTo(xy) {
-    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-    for (let i = 0; i < xy.length; i += 2) { x0 = Math.min(x0, xy[i]); x1 = Math.max(x1, xy[i]); y0 = Math.min(y0, xy[i + 1]); y1 = Math.max(y1, xy[i + 1]); }
-    this.view.cx = (x0 + x1) / 2; this.view.cy = (y0 + y1) / 2; this.fitExtent = Math.max(x1 - x0, y1 - y0); this.resize();
+    const b = frameBox(xy);
+    this.view.cx = b.cx; this.view.cy = b.cy; this.fitExtent = b.extent; this.resize();
     this.view.scale = 0.9 * Math.min(this.canvas.width, this.canvas.height) / this.fitExtent;
   }
   resize() {

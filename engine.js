@@ -335,7 +335,8 @@ export class StreamingEngine {
   // Adam steps on the GPU from y0 (nr x 2) with per-row anchors (x, y, leash), in groups of 8 submissions so concurrent
   // flush work can slot in between. lrOf(step) gives the learning rate; negatives(step) may return a fresh negative
   // table (nr x 5) before a group starts (null keeps the current one).
-  async _runSteps(nr, y0, anchorL, graph, neg, { steps, lrOf, clip, negScale, beta1, beta2, eps, negatives = null }) {
+  async _runSteps(nr, y0, anchorL, graph, neg, { steps, lrOf, clip, negScale, beta1, beta2, eps, negatives = null, onFrame = null }) {
+    let lastFrame = 0, lastStep = 0;   // onFrame: the fit's actual positions at least every 40 steps or 120 ms, and at the last step (a read-back between groups of 8 steps)
     const d = this.device, q = d.queue, S = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC, E = graph.E;
     const offBuf = this.growable('rb off', (nr + 1) * 4, S), idxBuf = this.growable('rb idx', Math.max(4, E * 4), S), ewBuf = this.growable('rb ew', Math.max(4, E * 4), S), negBuf = this.growable('rb neg', nr * 20, S), ancBuf = this.growable('rb anchor', nr * 12, S);
     const yA = this.growable('rb yA', nr * 8, S), yB = this.growable('rb yB', nr * 8, S), adamBuf = this.growable('rb adam', nr * 16, S);
@@ -350,7 +351,9 @@ export class StreamingEngine {
         const pass = e.beginComputePass(); pass.setPipeline(this.pipes.rebuild.pipeline);
         pass.setBindGroup(0, this.bind(this.pipes.rebuild, [rp, offBuf, idxBuf, ewBuf, negBuf, ancBuf, cur, nxt, adamBuf])); pass.dispatchWorkgroups(Math.ceil(nr / 64)); pass.end();
       }
-      q.submit([e.finish()]); await q.onSubmittedWorkDone(); }
+      q.submit([e.finish()]); await q.onSubmittedWorkDone();
+      const done = Math.min(steps, g0 + 8);
+      if (onFrame && (done === steps || done - lastStep >= 40 || performance.now() - lastFrame > 120)) { const [raw] = await this.readMany([{ buffer: done % 2 === 0 ? yA : yB, bytes: nr * 8 }]); onFrame(new Float32Array(raw), done, steps); lastFrame = performance.now(); lastStep = done; } }
     const [yRaw] = await this.readMany([{ buffer: steps % 2 === 0 ? yA : yB, bytes: nr * 8 }]);
     return new Float32Array(yRaw);
   }
@@ -381,7 +384,7 @@ export class StreamingEngine {
   // Fresh base map in the browser: exact 15-lists, rho and sigma for the first nBase rows of `feat` (self excluded), the
   // symmetrised fuzzy graph, and a UMAP layout from a PCA start with Adam (negatives redrawn every 8 steps, learning rate
   // decaying to zero). Returns the arrays loadData would have read from a base folder. Float32 throughout.
-  static async fitBase(device, feat, nBase, dim, { a, b, steps = 800, lr = 0.08, clip = 4, negScale = 1, seed = 1, initSd = 3.0, negEvery = 8, init = null, onProgress = null, search = 'fast', lists = null } = {}) {
+  static async fitBase(device, feat, nBase, dim, { a, b, steps = 800, lr = 0.08, clip = 4, negScale = 1, seed = 1, initSd = 3.0, negEvery = 8, init = null, onProgress = null, search = 'fast', lists = null, onFrame = null } = {}) {
     const t0 = performance.now();
     const data = { N: nBase, n: nBase, dim, k: K, nBase, a, b, featS: feat, baseXY: new Float32Array(nBase * 2), bIdx: new Int32Array(nBase * K), bDist: new Float32Array(nBase * K), bRho: new Float32Array(nBase), bSigma: new Float32Array(nBase), tS: new Float32Array(nBase), wallS: new Float32Array(nBase), labelS: new Uint16Array(nBase), replyS: new Uint8Array(nBase), posts: [] };
     const tmp = new StreamingEngine(device, data, { noLedger: true }); await tmp.ledgerReady;
@@ -397,7 +400,7 @@ export class StreamingEngine {
     const y0 = (typeof init === 'function' ? await init(tmp.knnIdx, nBase) : init) || pcaInit(feat, nBase, dim, initSd);
     const anchorL = new Float32Array(nBase * 3);   // no leashes: every row is free
     let rng = mulberry32(seed); const drawNeg = () => { const nq = new Uint32Array(nBase * 5); for (let c = 0; c < nBase; c++) for (let s = 0; s < 5; s++) { let k = Math.floor(rng() * nBase); if (k === c) k = (k + 1) % nBase; nq[c * 5 + s] = k; } return nq; };
-    const y1 = await tmp._runSteps(nBase, y0, anchorL, graph, drawNeg(), { steps, lrOf: (st) => lr * (1 - st / steps), clip, negScale, beta1: 0.9, beta2: 0.999, eps: 1e-8, negatives: (g0) => (g0 % negEvery === 0 ? drawNeg() : null) });
+    const y1 = await tmp._runSteps(nBase, y0, anchorL, graph, drawNeg(), { steps, lrOf: (st) => lr * (1 - st / steps), clip, negScale, beta1: 0.9, beta2: 0.999, eps: 1e-8, negatives: (g0) => (g0 % negEvery === 0 ? drawNeg() : null), onFrame });
     for (let c = 0; c < nBase * 2; c++) if (!Number.isFinite(y1[c])) throw new Error('non-finite position in the base fit');
     const out = { xy: y1, y0, idx: tmp.knnIdx.slice(0, nBase * K), dist: tmp.knnDist.slice(0, nBase * K), rho: tmp.rho.slice(0, nBase), sigma: tmp.sigma.slice(0, nBase), edges: graph.E, msLists: t1 - t0, msGraph: t2 - t1, msSteps: performance.now() - t2, ms: performance.now() - t0, steps };
     tmp.destroy(); return out;

@@ -1,6 +1,6 @@
 import { loadData, StreamingEngine, JACOBI_ITERS, FLUSH_CAP, kmeans, pcaAxes, pcaProject } from './engine.js';
 import { openCache, readRange, writeFrame, prune, countAll } from './cache.js';
-import { PointRenderer, heatRgb, HEAT_PALETTES } from './render.js';
+import { PointRenderer, heatRgb, HEAT_PALETTES, frameBox } from './render.js';
 import { tunedLayout, tunedFromParam, tunedToParam, alignBuffers } from './livefit.js';
 import { saveHandoff, loadHandoff, saveSnapshot, dropSnapshot } from './handoff.js';
 import { TuneMode } from './tunemode.js';
@@ -38,7 +38,7 @@ const SOURCES = {
 // your own file (upload.js): registered from this tab's saved choice before the sources are listed
 const UPLOAD = params.get('source') === 'upload' ? savedSpec() : null;
 if (UPLOAD) DATASETS.upload = { ...uploadDataset(UPLOAD), embedding: UPLOAD.embedding };
-for (const [key, D] of Object.entries(DATASETS)) SOURCES[key] = { key, what: D.what, noun: D.noun, one: D.one, feed: D.label, h1: `${D.label}: ${params.get('until') && D.time ? `the map up to a date; Play places the rest in date order` : `one map of every ${D.one}; similar ${D.noun} sit together`}`, minWords: 0, filter: `${D.what}; ${D.time ? 'in date order on a time axis by ' + D.time : 'in a fixed random order, with no time axis'}`, fresh: 60, static: true, kind: D.kind, caps: D.caps, dim: D.dim, capRows: D.capRows, rows: +(params.get('rows') || 0), worker: './static_worker.js' };
+for (const [key, D] of Object.entries(DATASETS)) SOURCES[key] = { key, what: D.what, noun: D.noun, one: D.one, feed: D.label, h1: `${D.label}: ${params.get('until') && D.time ? `the map up to a date; Play places the rest in date order` : `one map of every ${D.one}; similar ${D.noun} sit together`}`, minWords: 0, filter: `${D.what}; ${D.time ? 'in date order on a time axis by ' + D.time : 'in a fixed random order, with no time axis'}`, fresh: 60, static: true, dated: !!D.time, kind: D.kind, caps: D.caps, dim: D.dim, capRows: D.capRows, rows: +(params.get('rows') || 0), worker: './static_worker.js' };
 // A packaged copy (a shared artifact) carries recordings in rec/ and cannot reach the live feeds: the dataset comes from the
 // link's #token (artifacts pass no query string), each source reads its recording through recorded_worker.js.
 const RECORDED = await fetch('./rec/index.json', { cache: 'no-store' }).then(r => (r.ok ? r.json() : null)).catch(() => null);
@@ -51,6 +51,9 @@ if (SRC.numeric) setNamingMinShare(0.25);
 // Fresh start (the default): the last FRESH minutes of the firehose are fetched and embedded in the browser, the base map
 // is fitted from the first half, the second half is the playable stream, then live. `?capture=` loads a recording instead.
 const FRESH = params.has('capture') || params.get('fresh') === '0' ? 0 : +(params.get('fresh') || SRC.fresh || 60);
+// live sources: no Play button; the timeline is the player (pause / resume, the stream clock and the counts) and stays
+// hidden until Go live (showFooter)
+if (!SRC.static) { $('play').hidden = true; document.querySelector('footer').classList.add('player'); $('player').appendChild($('stats')); const pv = document.createElement('span'); pv.id = 'pv'; $('player').appendChild(pv); $('player').hidden = false; }
 const CAPTURE = FRESH ? 'fresh' : (params.get('capture') || 'capture_20261012_0945pdt'), BASE = FRESH ? 'fresh' : (params.get('base') || 'base_30min_originals');
 const BUDGET = +(params.get('budget') || 0);   // living arrivals kept on the map (0 = unlimited); older ones retire
 const LIVE = FRESH > 0 || params.get('live') === '1', LIVE_PORT = +(params.get('port') || 8788), LIVE_SRC = FRESH ? (SOURCE === 'jetstream' ? 'browser' : SOURCE) : (params.get('src') || 'browser');
@@ -58,7 +61,7 @@ const CAP = +(params.get('cap') || (UPLOAD ? UPLOAD.rows + 4096 : SRC.capRows ? 
 const CAPTURE_URL = `../data/jetstream_demo/${CAPTURE}/`, RELAY = params.get('relay') || 'http://127.0.0.1:8790';   // RELAY: the OpenSky relay
 const state = { playing: false, live: false, ws: null, speed: 10, interval: 0.5, clock: 0, lastStats: null, cumulativeMs: 0, log: [], window: 30, autoThreshold: true, manualKept: 4, baseQ5: 0, baseMedian: 0.4, settleMs: 500, inspect: null, inspectMode: 'both', achieved: 0, liveShift: null, clockWall: 0, animOn: false, frames: 0, worker: null, liveSource: LIVE_SRC, liveStats: null, budget: BUDGET, countFrom: 0, placeBins: new Map(), lastWave: null, arriveBins: new Map(), ledgerLog: [],
   autoRebuild: true, rebuildMinutes: 0.5, rebuildArrivals: 0, playedMs: 0, playWall: 0, lastRebuildPlayed: 0, leash: 30, morphMs: 3000, rebuilding: false, morphing: false, flushBusy: false, lastRebuildClock: 0, rebuildMarks: [], rebuildRequested: false };
-function countArrivals(from, to) { for (let p = from; p < to; p++) { const b = Math.floor(data.tS[p] / 10); state.arriveBins.set(b, (state.arriveBins.get(b) || 0) + 1); } }
+function countArrivals(from, to) { for (let p = from; p < to; p++) { if (data.replyS?.[p]) { state.replyRows = (state.replyRows || 0) + 1; continue; }   /* bars count original posts only: the starting map's half has no replies, so counting them after it made the second half look busier */ const b = Math.floor(data.tS[p] / 10); state.arriveBins.set(b, (state.arriveBins.get(b) || 0) + 1); } }
 let tuner = null, cast = null, data, engine, renderer, device, scores, regions = null, regionS = null, regionPrevS = null, prevRegions = null;
 const rstate = { on: true, chips: true, sigma: 4, soft: 6, tint: 'topic', tau: 0.1, focus: -1 };
 state.heat = 'off'; state.rates = null; state.histMinute = -1; state.rateWin = 60;
@@ -66,22 +69,57 @@ state.heat = 'off'; state.rates = null; state.histMinute = -1; state.rateWin = 6
 const events = [];
 function logEvent(kind, detail) { const e = { t: Math.round(performance.now()), played: Math.round(playedNow() / 1000), clock: Math.round(state.clock), kind, ...detail }; events.push(e); if (events.length > 2000) events.shift(); console.info('[jet]', kind, JSON.stringify(e)); }
 // the status note sits on the map's lower right and fades 7 s after the last message, unless it is an error or work in progress (…)
-function status(msg, isError = false) { const el = $('status'); el.textContent = msg; if (LOAD.on) { if (isError) loadDone(true); else { $('lc-detail').textContent = msg; loadTitle(); } } el.classList.toggle('error', isError); el.classList.remove('quiet'); clearTimeout(status.t); if (!isError && !/…\s*$/.test(msg)) status.t = setTimeout(() => el.classList.add('quiet'), 7000); if (isError) document.getElementById('snapOverlay')?.remove(); if (LOAD.on && !isError) el.classList.add('quiet'); }   // while the loading card is up it carries the message
+const NOTES = params.get('notes') === '1';   // the running commentary under the map, off unless asked for (2026-11-30)
+function status(msg, isError = false) { const el = $('status'); if (!isError && !LOAD.on && !NOTES) { console.info('[jet] note:', msg); el.classList.add('quiet'); return; } el.textContent = msg; if (LOAD.on) { if (isError) loadDone(true); else { $('lc-detail').textContent = msg; loadTitle(); } } el.classList.toggle('error', isError); el.classList.remove('quiet'); clearTimeout(status.t); if (!isError && !/…\s*$/.test(msg)) status.t = setTimeout(() => el.classList.add('quiet'), 7000); if (isError) document.getElementById('snapOverlay')?.remove(); if (LOAD.on && !isError) el.classList.add('quiet'); }   // while the loading card is up it carries the message
 // ---- the staged loading card: what is being built, which of four steps it is on, and the latest detail from status();
 // the panel (except the data menu) is greyed out and inert until the map is ready. Presentation only.
 const LOAD = { on: true, i: 0 };
 const loadSteps = () => SRC.static ? [`Loading the ${SRC.noun}`, 'Fitting the map on your GPU', 'Finding and naming regions', 'Settling into place']
-  : !FRESH ? ['Loading the recording', 'Scoring the starting map', 'Finding and naming regions', 'Ready']
-  : [SRC.recorded ? 'Loading the recording' : `Fetching and embedding the last ${FRESH} min`, 'Fitting the starting map on your GPU', 'Finding and naming regions', 'Settling into place'];
+  : !FRESH ? ['Loading the recording', 'Scoring the starting map', 'Finding and naming regions', 'Bringing it up to the latest post']
+  : [SRC.recorded ? 'Loading the recording' : `Fetching and embedding the last ${FRESH} min`, 'Fitting the starting map on your GPU', 'Finding and naming regions', 'Settling into place', 'Bringing it up to the latest post'];
 function loadTitle() {
   const n = SRC.static ? (data?.n || SRC.rowsLoaded || 0) : data ? data.nBase : 0;
-  $('lc-title').textContent = (n ? `Laying out ${n.toLocaleString()} ${SRC.what}` : SRC.static ? `Loading ${SRC.what}` : `Building a map of ${SRC.what}`) + ` · step ${LOAD.i + 1} of 4`;
+  $('lc-title').textContent = (n ? `Laying out ${n.toLocaleString()} ${SRC.what}` : SRC.static ? `Loading ${SRC.what}` : `Building a map of ${SRC.what}`) + ` · step ${LOAD.i + 1} of ${loadSteps().length}`;
 }
 function loadStep(i) { if (!LOAD.on) return; LOAD.i = i; $('lc-step').textContent = loadSteps()[i]; [...$('lc-bar').children].forEach((b, k) => { b.className = k < i ? 'done' : k === i ? 'now' : ''; }); loadTitle(); }
 function gate(on) { const a = document.querySelector('aside'); a.classList.toggle('loading', on); for (const el of a.querySelectorAll('.gate')) el.inert = on; }
 function loadDone(failed = false) {
-  if (!LOAD.on) return; LOAD.on = false; const c = $('loadcard'); c.classList.add('gone'); setTimeout(() => { c.hidden = true; }, 700);
-  if (!failed) { gate(false); $('play').textContent = playLabel(); introShow(); }
+  if (!LOAD.on) return;
+  // a live source opens at its latest loaded post: the card stays up while the rest of the window is placed
+  if (!failed && !SRC.static && !toLatest.done) { toLatest.done = true; toLatest().catch((e) => console.error('[jet] to latest', e)).finally(() => loadDone()); return; }
+  LOAD.on = false; const c = $('loadcard'); c.classList.add('gone'); setTimeout(() => { c.hidden = true; }, 700);
+  if (!failed) { gate(false); $('play').textContent = playLabel(); /* introShow(); */ }   // the "Each dot is one post…" tip is off for now; introShow stays to bring it back
+}
+// Live sources (2026-11-30): the page opens at the latest loaded post, not at the half-hour mark with a "Play the hour"
+// button. The posts after the starting map are placed quietly (no halos, not counted as arrivals), as Play would have,
+// in two segments with a re-layout after each, so the timeline can rewind through them once Go live shows it.
+async function toLatest() {
+  loadStep(loadSteps().length - 1);
+  // Placement follows the embedding: whatever has been embedded is placed (runTo), and the map is re-laid out each time it
+  // has doubled since its last layout (the same two re-layouts a cached hour gets), so the map grows on screen while the
+  // card counts the posts. It used to wait, behind a fixed "Embedding the latest posts…", until the whole later half was
+  // embedded: about 70 s with nothing moving on a first visit.
+  const saved = { morph: state.morphMs, auto: state.autoRebuild, interval: state.interval };
+  state.morphMs = 1200; state.autoRebuild = false; state.interval = 10; state.catchingUp = true; state.loadingLatest = true;
+  const embedding = () => FRESH && state.worker && !state.freshReady, t0 = performance.now();
+  const say = () => { const w = state.liveStats?.stats?.pending || 0; status(`Placing the latest ${SRC.noun}: ${(engine.n - data.nBase).toLocaleString()} placed, up to ${mmss(Math.min(state.clock, state.captureEnd))} of ${mmss(state.captureEnd)}${embedding() && w ? ` · ${w.toLocaleString()} still embedding` : ''}…`); };
+  let laidOutAt = engine.n;
+  try {
+    let finish = null;   // once the backlog is embedded: the last post loaded at that moment (live posts keep arriving; they are not chased)
+    for (;;) {
+      const more = embedding() && performance.now() - t0 < 180000; if (!more && finish == null) finish = loadedEnd();
+      const goal = finish ?? loadedEnd(), capRow = Math.min(data.n, 2 * laidOutAt) - 1;   // never past the row that doubles the map: a re-layout comes first
+      const end = Math.min(goal, data.tS[capRow]);
+      if (end - state.clock >= 1 && data.n > data.nBase) { say(); await runTo(end); }
+      const atCap = data.tS[capRow] < goal - 1 && state.clock >= data.tS[capRow] - 1, done = finish != null && finish - state.clock < 1;
+      if (atCap || (done && engine.n > laidOutAt)) { status(`Re-laying out the map: ${engine.n.toLocaleString()} ${SRC.noun}…`); try { await doRebuild('catching up to the latest post'); } catch (e) { /* logged; the placed map stays */ } laidOutAt = Math.max(engine.n, capRow + 1); }
+      if (done) break;
+      if (!atCap && goal - state.clock < 1) { say(); await new Promise(r => setTimeout(r, 250)); }
+    }
+  } finally { state.morphMs = saved.morph; state.autoRebuild = saved.auto; state.interval = saved.interval; state.catchingUp = false; state.loadingLatest = false; }
+  state.countFrom = loadedEnd(); if (regions) regions.regions.forEach(r => { r.arr = 0; });
+  updateReadouts(state.lastStats); render(); drawTimeline(); logEvent('opened at latest', { clock: Math.round(state.clock), placed: engine.n, ms: Math.round(performance.now() - t0) });
+  status(`Up to the latest post · ${(engine.n - engine.deadPlaced).toLocaleString()} ${SRC.noun} on the map`);
 }
 // ---- the one-time caption: two sentences on what the map is, dismissed for good with Got it (per browser)
 function introShow() {
@@ -183,14 +221,14 @@ function drawTimeline() {
   const ts = timeScale(W), { binSec, nb, bw, xOf } = ts, counts = new Int32Array(nb);
   for (const [b10, c] of state.arriveBins) counts[Math.min(nb - 1, Math.floor(b10 * 10 / binSec))] += c;
   const maxC = Math.max(1, ...counts), top = 22, bot = 18;
-  for (let b = 0; b < nb; b++) { const h = (H - top - bot) * counts[b] / maxC, tb = b * binSec; ctx.fillStyle = tb < data.baseSeconds ? '#4a5a74' : (tb <= state.clock ? '#7d8da6' : '#2a3340'); ctx.fillRect(b * bw, H - bot - h, Math.max(1, bw - 0.5), h); }
+  for (let b = 0; b < nb; b++) { const h = (H - top - bot) * counts[b] / maxC, tb = b * binSec; ctx.fillStyle = SRC.static && tb < data.baseSeconds ? '#4a5a74' : (tb <= state.clock ? '#7d8da6' : '#3b4a60');   /* live sources: one colour up to the play-head; the starting map's half is not set apart */ ctx.fillRect(b * bw, H - bot - h, Math.max(1, bw - 0.5), h); }
   let strandedNote = ''; const curve = strandedCurve(binSec); if (curve.size) { ctx.strokeStyle = '#f0734a'; ctx.lineWidth = 1.5; ctx.beginPath(); let first = true; const maxF = Math.max(0.05, ...curve.values());
     for (const [b, f] of [...curve.entries()].sort((a, bb) => a[0] - bb[0])) { const x = b * bw + bw / 2, y = H - bot - (H - top - bot) * f / maxF; if (first) { ctx.moveTo(x, y); first = false; } else ctx.lineTo(x, y); } ctx.stroke();
     strandedNote = ' · orange: misplaced'; }
   // the stretch the rewind can show: from the oldest kept snapshot to the play-head
   if (snaps.length || live) { const lo = snaps.length ? snaps[0].clock : live.clock; ctx.fillStyle = 'rgba(255,186,70,0.35)'; ctx.fillRect(xOf(lo), top - 3, Math.max(1, xOf(state.clock) - xOf(lo)), 2); }
   drawCursors(ctx, ts, top, H, bot);
-  ctx.textAlign = 'left'; ctx.fillStyle = '#9fb0c6'; ctx.fillText(`${SRC.noun} per ${SRC.timeAxis ? ((SRC.timeAxis.d1 - SRC.timeAxis.d0) / YEAR_MS > 6 ? 'year' : 'month') : binSec >= 60 ? binSec / 60 + ' min' : binSec + ' s'}${strandedNote}${state.rebuildMarks.length ? ' · green: re-layouts' : ''}`, 6, 12);
+  ctx.textAlign = 'left'; ctx.fillStyle = '#9fb0c6'; ctx.fillText(`${state.replyRows ? 'original ' : ''}${SRC.noun} per ${SRC.timeAxis ? ((SRC.timeAxis.d1 - SRC.timeAxis.d0) / YEAR_MS > 6 ? 'year' : 'month') : binSec >= 60 ? binSec / 60 + ' min' : binSec + ' s'}${strandedNote}${state.rebuildMarks.length ? ' · green: re-layouts' : ''}`, 6, 12);
 }
 // ---- lineage view: one band per region identity over stream time, height = living posts (from the biography), colour = the
 // region's tint; a new identity is stacked next to the region most of its base rows came from, so a split forks out of its
@@ -326,7 +364,7 @@ async function glide(T, each = null) {
 }
 // dtour's rule for animated transitions: only the maps at either end mean anything, so while a glide runs between two maps
 // the dots are drawn hollow and fainter and a small tag says so (render.js, U.between)
-function betweenMaps(w) { renderer.between = w; const tag = $('betweenTag'); if (tag) tag.classList.toggle('on', w > 0.05); }
+function betweenMaps(w) { renderer.between = w; /* const tag = $('betweenTag'); if (tag) tag.classList.toggle('on', w > 0.05); -- the "Moving between two maps" pill, off: distracting on every glide (2026-11-30) */ }
 async function requestRebuild() { if (view.on) viewExit(); if (state.flushBusy || state.playing) { state.rebuildRequested = true; status('Re-layout queued'); if (!state.playing) { await flushPending(); } } else await doRebuild('requested'); }
 // Capped history: when living arrivals exceed the budget, retire the excess from among the oldest living arrivals
 // (a pool of four times the excess, older than the emphasis window), densest first by 15th-neighbour radius in feature
@@ -396,7 +434,7 @@ async function runTo(T) {
   if (state.playing) setPlaying(false); renderer.settle = 1; let i = 0; const end = loadedEnd();
   while (state.clock < Math.min(T, end)) { setClock(Math.min(end, state.clock + state.interval)); await flushPending(); if (++i % 10 === 0) { updateReadouts(state.lastStats); render(); drawTimeline(); await new Promise(r => setTimeout(r, 0)); } }
   updateReadouts(state.lastStats); render(); drawTimeline();
-  if (!state.live && state.clock >= end && engine.n >= data.n) status(`Replay complete: ${engine.placedTotal.toLocaleString()} placed`);
+  if (SRC.static && state.clock >= end && engine.n >= data.n) status(`Replay complete: ${engine.placedTotal.toLocaleString()} placed`);
 }
 
 // ---- soft regions: computed once from the frozen base map; arrivals acquire membership by landing inside.
@@ -751,7 +789,8 @@ function viewCounts() {   // living posts per region at the viewed time, counted
   for (let p = data.nBase; p < n; p++) { const r = reg[p]; if (r >= 0 && r < C.length) { cnt[r]++; if (data.tS[p] > cf) arr[r]++; } }
   for (const r of C) { r.count = r.countBase + cnt[r.k]; r.arr = arr[r.k]; }
 }
-function viewHint() { const reb = state.rebuildMarks.length; $('r-view').textContent = view.on ? `${view.auto ? 'replay · ' : ''}${tLabel(view.T)} · ${view.shown ? (view.shown.k ? `after re-layout ${view.shown.k} of ${reb}` : 'starting map') : 'current layout'}` : 'off'; $('r-viewRow').hidden = !view.on; }
+function viewHint() { const reb = state.rebuildMarks.length; $('r-view').textContent = view.on ? `${view.auto ? 'replay · ' : ''}${tLabel(view.T)} · ${view.shown ? (view.shown.k ? `after re-layout ${view.shown.k} of ${reb}` : 'starting map') : 'current layout'}` : 'off'; $('r-viewRow').hidden = !view.on || !SRC.static;
+  if (!SRC.static) $('pv').textContent = view.on ? `Rewound to ${tLabel(view.T)}${view.shown ? (view.shown.k ? ` · after re-layout ${view.shown.k} of ${reb}` : ' · starting map') : ''} · click the timeline's right end to return` : ''; }   // live sources: in the player bar
 function viewTo(T, glideMs = REWIND_GLIDE_MS) {
   if (state.rebuilding) { status('Rewind waits for the re-layout in progress.'); return; }
   const head = state.clock; T = Math.max(viewLo(), Math.min(head, T)); const tgt = epochAt(T), now = performance.now();
@@ -893,8 +932,22 @@ function showInspect() {
 // connection is independent of play/pause: paused, arrivals queue up and are placed on the next Play.
 function updateLiveBadge() {
   const b = $('livebadge'); b.classList.toggle('on', state.live); b.classList.toggle('paused', state.live && !state.playing);
-  b.classList.toggle('on', state.live || state.catchingUp); b.textContent = state.catchingUp ? 'CATCHING UP' : state.live ? (state.playing ? (state.worker ? 'LIVE · browser' : 'LIVE · relay') : 'LIVE · paused') : '';
+  const catching = state.catchingUp && !state.loadingLatest;
+  b.classList.toggle('on', state.live || catching); b.textContent = catching ? 'CATCHING UP' : state.live ? (state.playing ? (state.worker ? 'LIVE · browser' : 'LIVE · relay') : 'LIVE · paused') : '';
+  if (!SRC.static) showFooter(state.live || catching);
   $('golive').textContent = (state.ws || (state.worker && (!FRESH || state.live))) ? 'Leave live' : 'Go live';
+}
+// the timeline as the live player: shown only while live (or going live), sliding up from the bottom; the map is redrawn
+// through the slide so it follows its shrinking frame
+const PP_PAUSE = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="1.5" width="3" height="9" rx="0.8" fill="currentColor"/><rect x="7" y="1.5" width="3" height="9" rx="0.8" fill="currentColor"/></svg>',
+      PP_PLAY = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 1.5v9l7.5-4.5z" fill="currentColor"/></svg>';
+// The one place the footer opens or closes. It is closed on every page load (index.html), whatever the source. Two clicks
+// open it: Go live on a live source (updateLiveBadge -> showFooter(state.live || catching up); leaving live closes it) and
+// the Timeline button on a dated table (shown once its map is ready, staticDone; a second click closes it).
+function showFooter(on) {
+  const body = document.body; if (body.classList.contains('footer-open') === !!on) return;
+  body.classList.add('slide'); body.classList.toggle('footer-open', !!on);
+  const t0 = performance.now(), step = () => { if (engine) render(); if (data) drawTimeline(); if (performance.now() - t0 < 560) requestAnimationFrame(step); }; requestAnimationFrame(step);
 }
 const playedNow = () => state.playedMs + (state.playing ? performance.now() - state.playWall : 0);
 function nextRebuildText() {
@@ -913,7 +966,7 @@ function playLabel() {
   const min = Math.round(FRESH || (data ? loadedEnd() / 60 : 60)) || 60;   // the whole window: the starting map's part and the part that plays
   return min === 60 ? 'Play the hour' : min % 60 === 0 ? `Play the ${min / 60} hours` : `Play the ${min} minutes`;
 }
-function setPlaying(on) { if (on && view.on) viewExit(); if (on && !state.playing) state.playWall = performance.now(); else if (!on && state.playing) state.playedMs += performance.now() - state.playWall; state.playing = on; $('play').textContent = playLabel(); updateLiveBadge(); if (on && state.live) status(state.worker ? LIVE_MSG('WebGPU') : 'Live from the relay'); if (on) playLoop(); }
+function setPlaying(on) { if (on && view.on) viewExit(); if (on && !state.playing) state.playWall = performance.now(); else if (!on && state.playing) state.playedMs += performance.now() - state.playWall; state.playing = on; $('play').textContent = playLabel(); $('pp').innerHTML = on ? PP_PAUSE : PP_PLAY; $('pp').setAttribute('aria-label', on ? 'Pause' : 'Resume'); updateLiveBadge(); if (on && state.live) status(state.worker ? LIVE_MSG('WebGPU') : 'Live from the relay'); if (on) playLoop(); }
 // One live frame (from the relay socket or the in-browser worker): vectors + posts, placed behind the loaded rows.
 function ingestFrame(hdr, vecs, refuse) {
   if (hdr.model && data.model && hdr.model !== data.model) { refuse(`Live feed refused: it embeds with ${hdr.model} but this base was built from ${data.model}. Pick a ${hdr.encoder || hdr.model} base or restart the relay with --encoder ${data.encoder}.`); return; }
@@ -930,13 +983,14 @@ function ingestFrame(hdr, vecs, refuse) {
     return;
   }
   const at = engine.appendRows(vecs, times, posts, replies, walls); renderer.updateTimes(at, times.length); countArrivals(at, at + times.length);
-  if (!state.playing) { if (state.live) status(`Live, paused · ${(data.n - engine.n).toLocaleString()} waiting`); drawTimeline(); }
+  if (!state.playing) drawTimeline();   // paused: the posts waiting show as bars ahead of the play-head
 }
 // Going live is a sequence, not a jump: the recorded stream still ahead of the play-head is played to the present at
 // 180x (points fade in without halos and are not counted as arrivals: they are recorded, not live), then one rebuild
 // settles everything that just landed, and only then does the live stream start and "+N" begin to count.
 async function liveOn(msg) {
   $('speed').disabled = true; state.countFrom = state.captureEnd; if (regions) { regions.regions.forEach(r => { r.arr = 0; }); }
+  const behind0 = state.clock;
   if (state.clock < loadedEnd()) {
     state.catchingUp = true; const saved = { speed: state.speed, interval: state.interval }; state.speed = 180; state.interval = 10; updateLiveBadge();
     status(`Catching up ${mmss(loadedEnd() - state.clock)} at 180×…`); logEvent('catch-up start', { behindS: Math.round(loadedEnd() - state.clock) });
@@ -944,7 +998,7 @@ async function liveOn(msg) {
     while (state.playing && state.clock < loadedEnd()) await new Promise(r => setTimeout(r, 100));
     if (state.playing) setPlaying(false);
     state.speed = saved.speed; state.interval = saved.interval; state.catchingUp = false; logEvent('catch-up done', { placed: engine.n });
-    status('Going live: one re-layout…'); try { await doRebuild('go live'); } catch (e) { /* logged; the stream still starts */ }
+    if (state.clock - behind0 > 60) { status('Going live: one re-layout…'); try { await doRebuild('go live'); } catch (e) { /* logged; the stream still starts */ } }   // a short gap (the page opened at the latest post) needs no re-layout
   }
   state.live = true; setClock(loadedEnd()); status(msg); if (!state.playing) setPlaying(true); else updateLiveBadge();
 }
@@ -1000,7 +1054,7 @@ function attachWorker(w) {
     if (m.type === 'progress') status(`Loading the encoder… ${m.pct?.toFixed(0) ?? ''} %`);
     else if (m.type === 'ready') { $('r-live').textContent = `in-browser: ${SRC.feed} direct, ${m.hf} on ${m.device} (loaded in ${(m.loadMs / 1000).toFixed(1)} s)`; if (!FRESH) liveOn(LIVE_MSG(m.device)); }
     else if (m.type === 'frame') { if (FRESH && state.cacheDb) writeFrame(state.cacheDb, m.hdr, m.vecs); ingestFrame(m.hdr, m.vecs, (why) => { state.liveRefused = why; w.postMessage({ type: 'stop' }); });
-      if (FRESH && !state.freshReady && !m.hdr.backfilling && !m.hdr.pendingAfter) { state.freshReady = true; logEvent('backfill embedded', { rows: data.n }); if (!state.live) status('Ready'); } }
+      if (FRESH && !state.freshReady && !m.hdr.backfilling && !m.hdr.pendingAfter) { state.freshReady = true; logEvent('backfill embedded', { rows: data.n }); if (!state.live && !state.loadingLatest) status('Ready'); /* step 5 speaks for itself */ } }
     else if (m.type === 'stats') { state.liveStats = { stats: m.stats, device: state.liveStats?.device || 'webgpu' }; $('r-livestats').textContent = liveStatsText(); if (FRESH) $('r-filter').textContent = filterText(m.stats); }
     else if (m.type === 'log') console.log('[live worker]', m.msg);
     else if (m.type === 'error') { const why = 'In-browser live source failed: ' + m.msg; w.terminate(); state.worker = null; liveOff(why, true); }
@@ -1021,9 +1075,31 @@ const filterText = (s) => SRC.numeric ? (s && s.post_creates ? `${s.kept.toLocal
 // it is ready the cloud glides into the fitted map with no jump. Drawn on a plain 2-D canvas over the (not yet started)
 // WebGPU canvas; the renderer's view is set to the same mapping at hand-off.
 const paint = () => new Promise(r => { let d = false; const go = () => { if (!d) { d = true; r(); } }; requestAnimationFrame(go); setTimeout(go, 50); });   // next frame, or 50 ms if frames are not delivered
+// One loading policy for every source, live or table: the first cloud (each row on the first two principal axes) appears
+// once PREVIEW_CLOUD_AT rows are embedded, the first preview UMAP once PREVIEW_FIT_AT are, and every preview fit glides
+// in over PV_TWEEN ms. Before, a live source showed its cloud at 200 rows and a table at 512, and a live source's preview
+// fits snapped into place while a table's glided.
+const PREVIEW_CLOUD_AT = 256, PREVIEW_FIT_AT = 1000;
 const PREVIEW_EXTENT = 22;   // map units across the shorter side (positions have standard deviation 3 per axis)
 function previewMapping() { const c = $('preview'), dpr = window.devicePixelRatio || 1; let W = c.clientWidth, H = c.clientHeight; if (!W || !H) { const r = $('map').parentElement.getBoundingClientRect(); W = Math.max(1, Math.round(r.width)); H = Math.max(1, Math.round(r.height)); } return { W, H, scale: 0.9 * Math.min(W, H) * dpr / PREVIEW_EXTENT }; }
+// The final fit as it runs (2026-11-30): its actual positions, read back about every 120 ms, drawn on the loading canvas,
+// every row, no tween. The framing eases from the preview's toward the box the map will be shown in (renderer.fitTo), so the
+// map at the hand-off is the fit's last state in nearly the same view: no steps are hidden between preview and map. Before,
+// the 1,500 steps ran unseen and the map then morphed from the preview to the result in 2.5 s while the view zoomed.
+function fitFrame(col, xy, st = 0, steps = 0) {
+  const c = $('preview'); if (c.hidden) return; col.fvFrames = (col.fvFrames || 0) + 1; col.fvStep = st; col.fvSteps = steps; col.fvLast = xy;
+  const dpr = window.devicePixelRatio || 1, { W, H, scale } = previewMapping(), cw = Math.round(W * dpr), ch = Math.round(H * dpr);
+  if (c.width !== cw || c.height !== ch) { c.width = cw; c.height = ch; col.fvImg = null; }
+  const b = frameBox(xy);   // the same framing rule as renderer.fitTo, so the hand-off lands in the same view
+  const tgt = { cx: b.cx, cy: b.cy, scale: 0.9 * Math.min(cw, ch) / b.extent }, f = col.fv || { cx: 0, cy: 0, scale };
+  col.fv = { cx: f.cx + (tgt.cx - f.cx) * 0.5, cy: f.cy + (tgt.cy - f.cy) * 0.5, scale: f.scale + (tgt.scale - f.scale) * 0.5 };
+  const img = col.fvImg || (col.fvImg = new ImageData(cw, ch)), px = new Uint32Array(img.data.buffer), v = col.fv, ink = 0xd0c6b09f;   // rgba(159,176,198,0.82), little-endian
+  px.fill(0); const r = dpr > 1 ? 2 : 1;
+  for (let i = 0; i < xy.length; i += 2) { const x = Math.round(cw / 2 + (xy[i] - v.cx) * v.scale), y = Math.round(ch / 2 - (xy[i + 1] - v.cy) * v.scale); if (x < 0 || y < 0 || x + r > cw || y + r > ch) continue; const o = y * cw + x; px[o] = ink; if (r > 1) { px[o + 1] = ink; px[o + cw] = ink; px[o + cw + 1] = ink; } }
+  c.getContext('2d').putImageData(img, 0, 0);
+}
 function drawPreview(col) {
+  if (col.fv) return;   // the final fit is drawing its own frames
   if (col.tw) { drawTween(col); return; }
   const c = $('preview'), dpr = window.devicePixelRatio || 1, { W, H, scale } = previewMapping(); if (c.width !== W * dpr || c.height !== H * dpr) { c.width = W * dpr; c.height = H * dpr; }
   const ctx = c.getContext('2d'); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, c.width, c.height); ctx.fillStyle = 'rgba(159,176,198,0.55)';
@@ -1125,7 +1201,7 @@ function modelReadouts() {
 function modelPicker() {
   const row = $('modelRow'), sel = $('textModel'); if (!row || !sel) return;
   row.hidden = !MODELS; if (row.hidden) return;
-  $('modelLbl').firstChild.textContent = KIND === 'image' ? 'Picture model' : 'Meaning model'; $('modelLbl').querySelector('small').textContent = KIND === 'image' ? 'image embedding' : 'text embedding';
+  /* $('modelLbl').firstChild.textContent = KIND === 'image' ? 'Picture model' : 'Meaning model'; $('modelLbl').querySelector('small').textContent = KIND === 'image' ? 'image embedding' : 'text embedding'; -- one short label, "Embedding Model", for text and pictures alike */
   modelOptions(); modelNote();
   sel.addEventListener('change', () => switchModel(sel.value));
   $('cmpModel')?.addEventListener('change', (e) => { if (e.target.value) compareOn(e.target.value); else compareOff(); });
@@ -1214,7 +1290,7 @@ function uploadUi() {
   });
 }
 function staticUi() {
-  document.body.classList.toggle('notime', noTime()); modelPicker();
+  modelPicker();
   if (!UNTIL) for (const id of ['rebuildNow', 'r-next', 'lineage-btn']) { const el = $(id); if (el) el.hidden = true; }   // nothing streams: no re-layouts, no lineage
   $('replay30').hidden = noTime() || !UNTIL; $('speed').closest('.ctl')?.setAttribute('hidden', '');
   $('replay30').textContent = 'Replay in 30 s'; $('lineage-btn').hidden = noTime() || !UNTIL;
@@ -1263,6 +1339,7 @@ function makeTuner() {
   return tuner;
 }
 function staticDone() {
+  if (SRC.timeAxis) $('timelineBtn').hidden = false;   // a dated table's date timeline opens only from this button
   const fitS = (data.fit.ms / 1000).toFixed(1);
   if (UNTIL) status(`Map of the ${data.nBase.toLocaleString()} ${SRC.noun} up to ${tLabelDate(UNTIL)}, fitted in ${fitS} s · Play places the other ${(data.n - data.nBase).toLocaleString()} (Batched RevAdopt) · Full map returns to all ${data.n.toLocaleString()}`);
   else if (data.fit.kept) status(`${data.n.toLocaleString()} ${SRC.noun}: the ${MODELS[MODEL].label} map that was on screen, now with its own vectors`);
@@ -1330,7 +1407,7 @@ async function freshCollect(minutes, device) {   // minutes may shrink for a sou
       else if (m.type === 'ready') { SRC.agreement = m.agreement || null; SRC.rowsId = m.rowsId || null; if (m.dim) { SRC.dim = dim = m.dim; SRC.model = m.model; SRC.rowsLoaded = m.rows; SRC.rowsTotal = m.total; } if (m.baseEndUs) { tickerStop(); col.baseEndUs = m.baseEndUs; SRC.timeAxis = m.timeAxis; SRC.timeSpan = minutes * 60; SRC.colors = m.colors; SRC.categoryName = m.categoryName; } col.liveStartUs = m.liveStartUs; $('r-live').textContent = `in-browser: ${SRC.feed} direct, ${m.hf} on ${m.device} (loaded in ${(m.loadMs / 1000).toFixed(1)} s)`; status(col.fromCache ? `Fetching ${((nowUs - resumeUs) / 60e6).toFixed(0)} min since the last visit…` : `Fetching the last ${minutes} min…`); }
       else if (m.type === 'frame') { if (col.db) writeFrame(col.db, m.hdr, m.vecs); const was = col.done; onFrame(m); if (!was && col.done) resolve(col); }
       else if (m.type === 'backfilled' && SRC.static && !col.done) { col.done = true; resolve(col); }   // every row is in the base map
-      else if (m.type === 'stats') { state.liveStats = { stats: m.stats, device: 'webgpu' }; }
+      else if (m.type === 'stats') { state.liveStats = { stats: m.stats, device: 'webgpu' }; if (m.stats.fetched != null && !col.basePosts.length) status(`Reading the last ${minutes} min of ${SRC.feed.replace(/^the /, '')}: ${m.stats.fetched.toLocaleString()} items read, ${(m.stats.pending || 0).toLocaleString()} kept…`); }   // Hacker News reads item by item before anything is embedded
       else if (m.type === 'log') console.log('[live worker]', m.msg);
       else if (m.type === 'error') { w.terminate(); state.worker = null; reject(new Error('In-browser source failed: ' + m.msg)); }
     };
@@ -1352,7 +1429,7 @@ async function staticPreviewLoop(col) {
   const P = col.peek, dim = P.dim, S = dim > 100 ? 4096 : 8192; let xy = null, have = 0, still = 0;
   while (!col.previewStop) {
     const n = Math.min(S, P.n);
-    if (n < 1000 || (n === have && still >= 6)) { await sleep(150); continue; }   // nothing new and settled: leave the GPU to the final fit
+    if (n < PREVIEW_FIT_AT || (n === have && still >= 6)) { await sleep(150); continue; }   // nothing new and settled: leave the GPU to the final fit
     still = n === have ? still + 1 : 0;
     const init = new Float32Array(n * 2); if (xy) init.set(xy.subarray(0, have * 2)); init.set(col.previewXY.subarray(have * 2, n * 2), have * 2);
     let fit; try { fit = await StreamingEngine.fitBase(col.device, P.vecs.slice(0, n * dim), n, dim, { a: PV_A, b: PV_B, steps: 100, lr: 0.05, negScale: 6, init }); } catch (e) { console.warn('[preview] sample fit failed', e); break; }
@@ -1364,12 +1441,14 @@ async function staticPreviewLoop(col) {
   }
 }
 function tweenAt(col) { const T = col.tw, e = ease(Math.min(1, (performance.now() - T.t0) / T.ms)), out = new Float32Array(T.n * 2); for (let i = 0; i < T.n * 2; i++) out[i] = T.from[i] + (T.to[i] - T.from[i]) * e; return out; }
-function tweenLoop(col) { if (col.twAnim) return; col.twAnim = true; const step = () => { drawTween(col); if (col.tw && !$('preview').hidden && performance.now() - col.tw.t0 < col.tw.ms) requestAnimationFrame(step); else col.twAnim = false; }; requestAnimationFrame(step); }
+function tweenLoop(col) { if (col.twAnim) return; col.twAnim = true; const step = () => { drawTween(col); if (col.tw && !$('preview').hidden && performance.now() - col.tw.t0 < col.tw.ms) requestAnimationFrame(step); else { col.twAnim = false; if (col.tw?.live) { col.tw = null; drawPreview(col); } } }; requestAnimationFrame(step); }
 function drawTween(col) {
+  if (col.fv) return;
   const c = $('preview'), dpr = window.devicePixelRatio || 1, { W, H, scale } = previewMapping(); if (c.width !== W * dpr || c.height !== H * dpr) { c.width = W * dpr; c.height = H * dpr; }
   const ctx = c.getContext('2d'), T = col.tw, e = ease(Math.min(1, (performance.now() - T.t0) / T.ms)), s = scale, cx = c.width / 2, cy = c.height / 2, r = 1.2 * dpr;
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, c.width, c.height);
   if (T.fade && e < 1) { ctx.fillStyle = `rgba(159,176,198,${(0.55 * (1 - e)).toFixed(3)})`; const xy = col.previewXY; for (let i = T.n; i < col.previewN; i++) { const x = cx + xy[2 * i] * s, y = cy - xy[2 * i + 1] * s; ctx.fillRect(x - r, y - r, 2 * r, 2 * r); } }   // the rest of the first cloud fades out
+  if (T.live) { ctx.fillStyle = 'rgba(159,176,198,0.55)'; const xy = col.previewXY; for (let i = T.n; i < col.previewN; i++) { const x = cx + xy[2 * i] * s, y = cy - xy[2 * i + 1] * s; ctx.fillRect(x - r, y - r, 2 * r, 2 * r); } }   // rows that arrived after this fit started
   ctx.fillStyle = 'rgba(159,176,198,0.7)';
   for (let i = 0; i < T.n; i++) { const x = cx + (T.from[2 * i] + (T.to[2 * i] - T.from[2 * i]) * e) * s, y = cy - (T.from[2 * i + 1] + (T.to[2 * i + 1] - T.from[2 * i + 1]) * e) * s; ctx.fillRect(x - r, y - r, 2 * r, 2 * r); }
 }
@@ -1394,9 +1473,9 @@ function staticPeek(col, m) {
   if (P.n + add > P.rows.length) { const g = new Uint32Array(Math.max(P.rows.length * 2, P.n + add)); g.set(P.rows); P.rows = g; }
   P.vecs.set(m.vecs, P.n * dim); if (m.rows) P.rows.set(m.rows, P.n); P.n += add;
   if (col.previewXY.length < P.n * 2) { const g = new Float32Array(Math.max(col.previewXY.length * 2, P.n * 2)); g.set(col.previewXY); col.previewXY = g; }
-  if (!col.axes) { if (P.n < 512) return; col.axes = pcaAxes(P.vecs, Math.min(P.n, 1024), dim); pcaProject(P.vecs, P.n, dim, col.axes, 3.0, col.previewXY); col.previewN = P.n; }
+  if (!col.axes) { if (P.n < PREVIEW_CLOUD_AT) return; col.axes = pcaAxes(P.vecs, Math.min(P.n, 1024), dim); pcaProject(P.vecs, P.n, dim, col.axes, 3.0, col.previewXY); col.previewN = P.n; }
   else { col.previewXY.set(pcaProject(m.vecs, add, dim, col.axes, 3.0), col.previewN * 2); col.previewN += add; }
-  drawPreview(col); if (!col.pvLoopP && P.n >= 1000 && m.rows) col.pvLoopP = staticPreviewLoop(col);
+  drawPreview(col); if (!col.pvLoopP && P.n >= PREVIEW_FIT_AT && m.rows) col.pvLoopP = staticPreviewLoop(col);
   for (const sm of m.samples || []) ticker.queue.push({ ...sm, xy: pcaProject(sm.vec, 1, dim, col.axes, 3.0) });
   if (ticker.queue.length > 6) ticker.queue.splice(0, ticker.queue.length - 6);   // keep up: only the newest few wait
   if (!ticker.busy) tickerNext();
@@ -1437,17 +1516,20 @@ function tickerNext() {
 // previous one has finished, so the cloud takes its final shape early and the final fit only refines it.
 function previewRefit(col, force = false) {
   if (HANDOFF || SRC.static) return;   // the base comes ready-made; a static dataset arrives all at once
-  const have = col.basePosts.length; if (col.refitting || (col.done && !force) || !col.device || have < 1000 || have - col.layoutN < 256) return;
+  const have = col.basePosts.length; if (col.refitting || (col.done && !force) || !col.device || have < PREVIEW_FIT_AT || have - col.layoutN < 256) return;
   col.refitting = true; const dim = SRC.dim || 384, n = have, t0 = performance.now();
   const all = new Float32Array(n * dim); { let off = 0; for (const b of col.baseVecs) { if (off + b.length > all.length) break; all.set(b, off); off += b.length; } }
   const init = col.previewXY.slice(0, n * 2);
   StreamingEngine.fitBase(col.device, all, n, dim, { a: 1.3667583810909143, b: 0.8160247038816811, steps: 150, lr: 0.05, negScale: 6, init }).then((fit) => {
-    if (col.done && !force) return; col.previewXY.set(fit.xy, 0); col.layoutN = n; col.refits++; col.refitMs += performance.now() - t0; drawPreview(col);
-  }).catch((e) => console.warn('[preview] refit failed', e)).finally(() => { col.refitting = false; previewRefit(col); });
+    if (col.done && !force) return;
+    const from = col.tw ? tweenAt(col) : col.previewXY.slice(0, n * 2), f = new Float32Array(n * 2); f.set(from.subarray(0, Math.min(from.length, n * 2))); if (from.length < n * 2) f.set(col.previewXY.subarray(from.length, n * 2), from.length);
+    col.previewXY.set(fit.xy, 0); col.layoutN = n; col.refits++; col.refitMs += performance.now() - t0;
+    col.tw = { from: f, to: fit.xy, n, t0: performance.now(), ms: PV_TWEEN, fade: false, live: true }; tweenLoop(col);   // glides in, as a table's preview fits do
+  }).catch((e) => console.warn('[preview] refit failed', e)).finally(() => { setTimeout(() => { col.refitting = false; previewRefit(col); }, force ? 0 : PV_TWEEN); });
 }
 function previewAdd(col, v, n) {
   const dim = SRC.dim || 384; if (col.previewN + n > col.previewXY.length / 2) { const g = new Float32Array(Math.max(col.previewXY.length * 2, (col.previewN + n) * 2)); g.set(col.previewXY); col.previewXY = g; }
-  if (!col.axes) { const have = col.basePosts.length; if (have < 1024 && have < 200) return; const all = new Float32Array(have * dim); let off = 0; for (const b of col.baseVecs) { all.set(b, off); off += b.length; } col.axes = pcaAxes(all, Math.min(have, 1024), dim); pcaProject(all, have, dim, col.axes, 3.0, col.previewXY); col.previewN = have; }
+  if (!col.axes) { const have = col.basePosts.length; if (have < PREVIEW_CLOUD_AT) return; const all = new Float32Array(have * dim); let off = 0; for (const b of col.baseVecs) { all.set(b, off); off += b.length; } col.axes = pcaAxes(all, Math.min(have, 1024), dim); pcaProject(all, have, dim, col.axes, 3.0, col.previewXY); col.previewN = have; }
   else { const y = pcaProject(v, n, dim, col.axes, 3.0); col.previewXY.set(y, col.previewN * 2); col.previewN += n; }
   drawPreview(col); previewRefit(col);
 }
@@ -1523,7 +1605,7 @@ async function freshBuild(device, col, cap) {
   } else if (MF && nBase === MF.n && col.lists && nBase === col.lists.n) {   // arXiv's shipped map (mapfirst.js): its graph is built from the shipped lists, nothing is fitted
     const lists = await StreamingEngine.fitBase(device, feat, nBase, dim, { a: A, b: B, steps: 0, init: MF.xy, lists: col.lists, onProgress: (m) => status(`The finished map of ${nBase.toLocaleString()} ${SRC.noun} (${m.replace('base fit: ', '')})…`) });
     fit = { ...lists, xy: MF.xy, steps: 0, shipped: true };
-  } else fit = await StreamingEngine.fitBase(device, feat, nBase, dim, { a: A, b: B, steps: 1500, lr: init ? 0.05 : 0.1, negScale: 6, init, lists: col.lists && nBase === col.lists.n && orig.every((i, r) => i === r) ? col.lists : null, onProgress: (m) => status(SRC.static ? `Fitting the map of ${nBase.toLocaleString()} ${SRC.noun} (${m.replace('base fit: ', '')})…` : `Fitting the base map (${m})…`) });
+  } else fit = await StreamingEngine.fitBase(device, feat, nBase, dim, { a: A, b: B, steps: 1500, lr: init ? 0.05 : 0.1, negScale: 6, init, onFrame: (xy, st, steps) => fitFrame(col, xy, st, steps), lists: col.lists && nBase === col.lists.n && orig.every((i, r) => i === r) ? col.lists : null, onProgress: (m) => status(SRC.static ? `Fitting the map of ${nBase.toLocaleString()} ${SRC.noun} (${m.replace('base fit: ', '')})…` : `Fitting the base map (${m})…`) });
   if (col.lists && nBase === col.lists.n) state.shippedLists = col.lists;   // the tuner and keep settling use them too
   if (whole && !kept) {
     const meta = { modelName: MODELS[MODEL].name, fitMs: Math.round(fit.ms), steps: fit.steps, edges: fit.edges, fittedAt: new Date().toISOString() };
@@ -1727,9 +1809,11 @@ function wire() {
   $('fitbar-go').addEventListener('click', () => goUntil(+$('fitbar').dataset.until));
   $('fitbar-no').addEventListener('click', () => { $('fitbar').hidden = true; state.rewindT = null; drawTimeline(); });
   $('fullmap').addEventListener('click', () => goUntil(0));
-  $('play').addEventListener('click', async () => { if (!state.playing) await tuner?.settleOff(); setPlaying(!state.playing); });   // keep settling hands its map over first
+  $('play').addEventListener('click', async () => { if (!state.playing) await tuner?.settleOff(); setPlaying(!state.playing); });
+  $('pp').addEventListener('click', async () => { if (!state.playing) await tuner?.settleOff(); setPlaying(!state.playing); });   // keep settling hands its map over first
   $('step').addEventListener('click', () => { if (state.playing) setPlaying(false); stepOnce(); });
   $('golive').addEventListener('click', goLive);
+  $('timelineBtn').addEventListener('click', () => { const on = !document.body.classList.contains('footer-open'); showFooter(on); $('timelineBtn').textContent = on ? 'Hide timeline' : 'Timeline'; });
   $('reset').addEventListener('click', resetToBase); wireTail();
 }
 async function resetToBase() { if (state.playing) setPlaying(false); await tuner?.settleOff(); engine.reset(); renderer.updateLabels(0, data.N); await engine.baseRanksReady; scores.fill(0); state.placeBins.clear(); state.ledgerLog = []; state.lastWave = null; state.rebuildMarks = []; state.lastRebuildClock = data.baseSeconds; state.lastRebuildPlayed = playedNow(); recomputeScores(0); updateBaseP5(); applyThreshold(); state.cumulativeMs = 0; state.log = []; state.lastStats = null; setClock(data.baseSeconds); state.achieved = 0; renderer.resetAppear(); state.countFrom = data.baseSeconds; if (view.on) viewExit(); snapClear(); regionHist.clear(); state.histMinute = -1; if (regions) { for (const r of regions.regions) { r.count = r.countBase; r.arr = 0; } regionS.fill(-1); assignRegions(0, data.nBase); regionRates(); recordHistory('base'); showRegion(); } snapOpen('base'); updateReadouts(null); render(); drawTimeline(); legend(); $('play').textContent = playLabel(); status('Back to the starting map.'); }
@@ -1826,10 +1910,12 @@ async function main() {
       // hand-off from the preview: the renderer takes the preview's mapping, rows start where the preview showed them
       if (col.axes) {
         const pm = previewMapping(), target = { ...renderer.view };   // the view fitTo gave the fitted map; the glide eases from the preview's view to it
-        renderer.view.cx = 0; renderer.view.cy = 0; renderer.view.scale = pm.scale; const from = { ...renderer.view };
+        if (col.fv) Object.assign(renderer.view, col.fv); else { renderer.view.cx = 0; renderer.view.cy = 0; renderer.view.scale = pm.scale; } const from = { ...renderer.view };
         // rows start where the cloud showed them: the base rows from the fit's start, a static dataset's placed rows from the
         // same projection of their vectors
-        if (SRC.static && !col.seeded) gpuCloudStart(col.axes, engine.n); else { engine.start.set(data.fit.y0.subarray(0, data.nBase * 2)); engine.device.queue.writeBuffer(engine.startBuf, 0, engine.start.subarray(0, data.nBase * 2)); }
+        if (col.fv) { { const a = col.fvLast, b = data.fit.xy, n = Math.min(a.length, b.length) / 2; let x0 = Infinity, x1 = -Infinity, d = 0; for (let i = 0; i < n; i++) { x0 = Math.min(x0, b[2 * i]); x1 = Math.max(x1, b[2 * i]); d += Math.hypot(a[2 * i] - b[2 * i], a[2 * i + 1] - b[2 * i + 1]); } logEvent('fit hand-off', { frames: col.fvFrames, lastStep: col.fvStep, steps: col.fvSteps, meanMoveShare: +(d / n / Math.max(1e-6, x1 - x0)).toFixed(5), viewScaleRatio: +(target.scale / col.fv.scale).toFixed(3) }); }
+          engine.start.set(data.fit.xy.subarray(0, data.nBase * 2)); engine.device.queue.writeBuffer(engine.startBuf, 0, engine.start.subarray(0, data.nBase * 2)); }   // the frames already showed the fit: nothing left to morph
+        else if (SRC.static && !col.seeded) gpuCloudStart(col.axes, engine.n); else { engine.start.set(data.fit.y0.subarray(0, data.nBase * 2)); engine.device.queue.writeBuffer(engine.startBuf, 0, engine.start.subarray(0, data.nBase * 2)); }
         // the chips wait out the glide (laid out every frame they would cost layout time and pop in and out as the zoom
         // changes) and fade in once the map has settled
         const ch = $('chips'); state.chipsHold = true; ch.style.opacity = '0';

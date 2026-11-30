@@ -8,7 +8,7 @@
 //              edits by people (no bots, main namespace), text = title and edit summary, at least 5 words, deduplicated.
 //   nostr      public Nostr relays (websocket; REQ with since/until/limit pages the stored notes back, then the same
 //              subscription streams live): kind-1 text notes, the English test, at least 8 words, deduplicated by id.
-//   hackernews the Hacker News Firebase API (REST, public, no key): backfill walks item ids back from maxitem, live polls
+//   hackernews the Hacker News Firebase API (REST, public, no key): backfill finds the window's first item id and reads forward, live polls
 //              maxitem every 15 s; comments and stories (title plus text), at least 8 words. Slow: about 850 items an hour.
 // Every source produces the same frame: {uri, time_us, text, tags, reply, vec}.
 import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.3.3';
@@ -168,33 +168,38 @@ function connectNostr() {
   sock.onerror = () => {};
 }
 
-// Hacker News: item ids are issued in time order, so the backfill walks back from maxitem, 24 items at a time, until most of
-// a batch is older than the cursor; live polls maxitem every 15 s and fetches the new ids. Comments carry reply: 0 here on
+// Hacker News: item ids are issued in time order, so the backfill reads the window forward from its first id (below); live polls maxitem every 15 s and fetches the new ids. Comments carry reply: 0 here on
 // purpose: they are the bulk of the stream and would otherwise be left out of the base map by the originals-only rule.
 let hnMax = 0, hnTimer = null, hnBusy = false;
 const hnItem = async (id) => { try { const r = await fetch(`${HN}/item/${id}.json`); return r.ok ? await r.json() : null; } catch { return null; } };
 function hnAdmit(it, target) {
-  if (!it || it.deleted || it.dead || !it.time) return; let text;
+  if (!it || it.deleted || it.dead || !it.time) return false; let text;
   if (it.type === 'comment') text = decodeHtml(it.text); else if (it.type === 'story' || it.type === 'job' || it.type === 'poll') text = (it.title || '') + (it.text ? ': ' + decodeHtml(it.text) : ''); else return;
   stats.post_creates++; const tUs = stampUs(it.time); if (tUs > lastUs) lastUs = tUs;
-  admit({ uri: 'hn/' + it.id, time_us: tUs, did: '', rkey: '', created_at: new Date(it.time * 1000).toISOString(), text, tags: [], reply: 0, embed: 0, url: `https://news.ycombinator.com/item?id=${it.id}`, kind: it.type === 'comment' ? 'comment' : it.type, score: it.score ?? null, descendants: it.descendants ?? null }, text, target);
+  return admit({ uri: 'hn/' + it.id, time_us: tUs, did: '', rkey: '', created_at: new Date(it.time * 1000).toISOString(), text, tags: [], reply: 0, embed: 0, url: `https://news.ycombinator.com/item?id=${it.id}`, kind: it.type === 'comment' ? 'comment' : it.type, score: it.score ?? null, descendants: it.descendants ?? null }, text, target);
 }
 async function connectHackerNews() {
   if (!running) return;
   try { hnMax = await (await fetch(`${HN}/maxitem.json`)).json(); } catch (e) { log('maxitem failed; retrying in 5 s'); setTimeout(connectHackerNews, 5000); return; }
   log(`connected ${HN} (maxitem ${hnMax})`);
   if (backfilling) {
-    const sinceSec = Math.floor((resumeUs || cursorUs) / 1e6), backlog = []; let id = hnMax, stop = false, fetched = 0;
-    while (running && !stop) {
-      const ids = []; for (let k = 0; k < 24 && id > 0; k++) ids.push(id--);
-      const items = await Promise.all(ids.map(hnItem)); fetched += ids.length; let old = 0;
-      for (const it of items) { if (!it || !it.time) continue; if (it.time < sinceSec) { old++; continue; } hnAdmit(it, backlog); }
-      if (old >= 12) stop = true;
-      if (fetched % 240 === 0) postMessage({ type: 'stats', stats: { ...stats, pending: backlog.length, fetched } });
+    // Item ids are issued in time order, so the window's first id is found by a binary search on item times (about 15
+    // reads; a deleted or dead id reads the next one), and the window is then read forward, 64 ids at a time, oldest first.
+    // The rows reach the page in time order like every other source's, so the base map (the older half) forms first. The
+    // walk used to go back from maxitem and sort at the end: nothing could be shown until every item was read (about 40 s).
+    const sinceSec = Math.floor((resumeUs || cursorUs) / 1e6), endId = hnMax;
+    const timeAt = async (id) => { for (let k = 0; k < 8 && id + k <= endId; k++) { const it = await hnItem(id + k); if (it?.time) return it.time; } return null; };
+    let lo = Math.max(1, endId - 200000), hi = endId, probes = 0; const tp = performance.now();
+    while (running && hi - lo > 64) { const mid = Math.floor((lo + hi) / 2), t = await timeAt(mid); probes++; if (t == null || t < sinceSec) lo = mid; else hi = mid; }
+    const searchMs = performance.now() - tp; let id = lo, fetched = 0, kept = 0;
+    while (running && id <= endId) {
+      const ids = []; for (let k = 0; k < 64 && id <= endId; k++) ids.push(id++);
+      const items = await Promise.all(ids.map(hnItem)); fetched += ids.length;
+      for (const it of items) { if (!it || !it.time || it.time < sinceSec) continue; if (hnAdmit(it, pending)) kept++; }   // in id order: time order
+      postMessage({ type: 'stats', stats: { ...stats, pending: pending.length, fetched } });
     }
     if (!running) return;
-    backlog.sort((a, b) => a.time_us - b.time_us); for (const p of backlog) pending.push(p);
-    backfilling = false; postMessage({ type: 'backfilled', liveStartUs, cursorUs }); log(`backfill: ${fetched} items fetched, ${backlog.length} kept`);
+    backfilling = false; postMessage({ type: 'backfilled', liveStartUs, cursorUs }); log(`backfill: ${probes} probes in ${Math.round(searchMs)} ms, ${fetched} items fetched forward, ${kept} kept`);
   }
   hnTimer = setInterval(async () => {
     if (hnBusy || !running) return; hnBusy = true;

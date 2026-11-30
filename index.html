@@ -16,14 +16,17 @@ try { const s = JSON.parse(sessionStorage.getItem('jet.snap') || 'null'); sessio
 <style>
   :root { --bg:#0b0e13; --panel:#121823; --line:#243040; --ink:#e6edf6; --mut:#9fb0c6; --dim:#8592a8; --amber:#e0a94a; --err:#ff7b72; --live:#59c3a0; }
   * { box-sizing:border-box } [hidden] { display:none !important } html,body { margin:0; height:100%; background:var(--bg); color:var(--ink); font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif }
-  body { display:grid; grid-template-rows:auto 1fr 128px; grid-template-columns:1fr 400px; grid-template-areas:"head head" "stage panel" "time time"; height:100vh }
+  body { display:grid; grid-template-rows:auto 1fr 0; grid-template-columns:1fr 400px; grid-template-areas:"head head" "stage panel" "time time"; height:100vh }
   @media (max-width:1200px) { body { grid-template-columns:1fr min(400px, 36vw) } }
-  @media (max-width:900px) { html, body { height:auto } body { grid-template-rows:auto 62vh 128px auto; grid-template-columns:1fr; grid-template-areas:"head" "stage" "time" "panel"; height:auto; min-height:100vh } aside { border-left:0; border-top:1px solid var(--line); overflow:visible } #mapcaption { max-width:calc(100% - 28px) } header { flex-wrap:wrap; row-gap:6px } }
+  @media (max-width:900px) { html, body { height:auto } body { grid-template-rows:auto 62vh 0 auto; grid-template-columns:1fr; grid-template-areas:"head" "stage" "time" "panel"; height:auto; min-height:100vh } aside { border-left:0; border-top:1px solid var(--line); overflow:visible } #mapcaption { max-width:calc(100% - 28px) } header { flex-wrap:wrap; row-gap:6px } }
   header { grid-area:head; display:flex; align-items:center; gap:18px; padding:8px 16px; border-bottom:1px solid var(--line) }
   header h1 { font-size:15px; margin:0; font-weight:600; display:flex; align-items:center; gap:14px; min-width:0 } 
   /* what the map shows: a quiet caption on the map's top left, not part of the brand */
   #mapcaption { position:absolute; top:10px; left:14px; z-index:3; max-width:min(62%, 680px); display:flex; flex-direction:column; gap:2px; pointer-events:none; text-shadow:0 1px 3px var(--bg) }
   #mapcaption #capname { font-size:13px; font-weight:600; color:var(--ink) } #mapcaption #h1sub { font-size:12px; color:var(--mut); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  /* the line under the dataset name ("one map of every question; ...", "each new edit ... lands beside ...") is not shown, for
+     every source; main.js still fills it, so removing this rule brings it back (2026-11-30) */
+  #mapcaption #h1sub { display:none }
   .brand { display:inline-flex; align-items:center; gap:9px; flex:none; color:var(--ink); text-decoration:none } .brand svg { height:30px; width:auto; display:block }
   .brand .rt { font:600 12px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; letter-spacing:.14em; color:var(--mut) } #status { position:absolute; right:14px; bottom:12px; z-index:4; max-width:min(56%, 620px); margin:0; padding:5px 10px; font-size:12px; line-height:1.4; color:var(--mut); background:rgba(11,14,19,.8); border:1px solid var(--line); border-radius:6px; pointer-events:none; transition:opacity .6s } #status.quiet { opacity:0 } #status.error { color:var(--err); border-color:color-mix(in srgb, var(--err) 45%, var(--line)) } header .hspace { flex:1 }
   #livebadge:empty { display:none !important } #livebadge { display:none; color:var(--live); font-weight:600; font-size:12px; letter-spacing:.08em } #livebadge.on { display:inline } #livebadge::before { content:"●"; margin-right:6px; animation:blink 1.2s infinite } #livebadge.paused { color:var(--mut) } #livebadge.paused::before { animation:none } @keyframes blink { 50% { opacity:.2 } }
@@ -75,7 +78,18 @@ try { const s = JSON.parse(sessionStorage.getItem('jet.snap') || 'null'); sessio
   #region-spark { width:100%; height:44px; display:block; margin:2px 0 }
   .pals { display:flex; gap:5px; min-width:0 } .pals button { flex:1; min-width:0; height:14px; padding:0; border-radius:3px; border:1px solid transparent } .pals button.on { border-color:var(--ink); box-shadow:0 0 0 1px var(--bg) inset }
   .legend { z-index:2 } #loupe { z-index:5; position:absolute; bottom:6px; pointer-events:none; border:1px solid var(--line); border-radius:6px; box-shadow:0 2px 10px rgba(0,0,0,.5) }
-  body.notime { grid-template-rows:auto 1fr 0 } body.notime footer { display:none }
+  /* live sources: the timeline is the live player. Hidden until Go live, it slides up from the bottom and carries the
+     stream clock, the posts on the map and pause / resume; leaving live slides it away again */
+  /* The footer (the timeline) takes no space on any page load, for every source: its grid row is 0 and it sits below the
+     page, invisible, until showFooter(true) adds footer-open (only Go live does). No source or dataset adds or removes it
+     while loading, so loading can never move the map. */
+  body.slide { transition:grid-template-rows .5s cubic-bezier(.2,.8,.2,1) }
+  footer { overflow:hidden; transform:translateY(100%); opacity:0; visibility:hidden; pointer-events:none; border-top-color:transparent !important; transition:transform .5s cubic-bezier(.2,.8,.2,1), opacity .35s, visibility 0s .5s }
+  body.footer-open { grid-template-rows:auto 1fr 146px } body.footer-open footer { transform:none; opacity:1; visibility:visible; pointer-events:auto; border-top-color:var(--line) !important; transition:transform .5s cubic-bezier(.2,.8,.2,1), opacity .35s, visibility 0s }
+  @media (max-width:900px) { body.footer-open { grid-template-rows:auto 62vh 146px auto } }
+  #player { display:flex; align-items:center; gap:10px; margin:0 0 2px } #player[hidden] { display:none } #player .stats { font-size:13px } #pv { margin-left:auto; color:#ffba46; font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis } #pv:empty { display:none }
+  #pp { width:30px; height:24px; padding:0; display:inline-flex; align-items:center; justify-content:center; font-size:11px; letter-spacing:-1px }
+  footer.player canvas#timeline, footer.player canvas#lineage { height:104px }
   footer { grid-area:time; border-top:1px solid var(--line); padding:6px 12px 4px; position:relative }
   #fitbar { position:absolute; left:50%; top:-46px; transform:translateX(-50%); display:flex; gap:8px; align-items:center; padding:6px 8px 6px 12px; background:var(--panel, #12161d); border:1px solid var(--line); border-radius:8px; box-shadow:0 4px 18px rgba(0,0,0,.35); white-space:nowrap; z-index:5 }
   #fitbar[hidden] { display:none } canvas#timeline, canvas#lineage { width:100%; height:114px; display:block; cursor:pointer; touch-action:none }
@@ -105,7 +119,7 @@ try { const s = JSON.parse(sessionStorage.getItem('jet.snap') || 'null'); sessio
 <div class="stage"><p id="status" role="status" class="quiet">Loading…</p><span id="betweenTag" aria-hidden="true">Moving between two maps</span><div id="mapcaption"><b id="capname"></b><span id="h1sub"></span><div id="intro" hidden><p id="intro-text"></p><button id="intro-x">Got it</button></div></div><div id="loadcard" role="status" aria-live="polite"><b id="lc-title">Loading…</b><span id="lc-step"></span><span class="lc-bar" id="lc-bar"><i></i><i></i><i></i><i></i></span><small id="lc-detail"></small></div><canvas id="map"></canvas><canvas id="map3d" hidden></canvas><div id="gizmo3d" hidden></div><canvas id="preview" hidden></canvas><div id="ticker"></div><div id="chips"></div><div id="cmp" hidden><span id="cmpL" class="cmplab"></span><span id="cmpR" class="cmplab"></span><div id="cmpLine" role="slider" tabindex="0" aria-label="Divider between the two models' maps" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"><span id="cmpGrip"></span></div></div><canvas id="loupe" hidden></canvas><details class="legend" id="legendBox"><summary>Legend</summary><div id="legend"></div></details></div>
 <aside class="loading">
   <section id="tune" class="controls" hidden><h2>Base map</h2>
-    <p class="hint">Start with the first two settings; each change re-runs UMAP on the GPU and the map moves to the result. <button id="tu-demo" type="button">Show me</button></p>
+    <p class="hint"><!-- Start with the first two settings; each change re-runs UMAP on the GPU and the map moves to the result. --><button id="tu-demo" type="button">Show me</button></p>
     <p class="hint" id="tu-demoCap" hidden></p>
     <div class="ctl"><span class="lbl">Neighbours (k)<small>start here · n_neighbors</small></span><input id="tu-k" type="range" min="2" max="64" step="1"><span class="val" id="tu-kv"></span></div>
     <p class="hint tu-help">How many nearby items each item listens to. Fewer: many small, tight groups. More: fewer, broader groups and a truer big picture.</p>
@@ -132,8 +146,8 @@ try { const s = JSON.parse(sessionStorage.getItem('jet.snap') || 'null'); sessio
   </section>
   <section class="controls" id="g-top">
     <div class="ctl wide" id="srcRow"><span class="lbl">Data</span><span class="srcpick"><select id="livesrc"><optgroup label="Live"><option value="browser">Bluesky posts (Jetstream)</option><option value="wikipedia">Wikipedia edits (EventStreams)</option><option value="nostr">Nostr notes (public relays)</option><option value="hackernews">Hacker News (API)</option><option value="opensky">Aircraft (OpenSky ADS-B)</option></optgroup><optgroup label="Datasets" id="srcDatasets"></optgroup></select><button type="button" id="srcBtn" aria-haspopup="listbox" aria-expanded="false"></button><div id="srcList" role="listbox" hidden></div></span></div>
-    <div id="modelRow" hidden><div class="ctl wide"><span class="lbl" id="modelLbl">Meaning model<small>text embedding</small></span><select id="textModel"></select></div><div class="ctl wide"><span class="lbl">Compare with<small>a divider on the map</small></span><select id="cmpModel"></select></div><p class="hint" id="modelNote"></p></div>
-    <div class="row gate" id="actions"><button id="play" class="primary">Play the hour</button><button id="fullmap" hidden>Full map</button><button id="golive">Go live</button></div>
+    <div id="modelRow" hidden><div class="ctl wide"><span class="lbl" id="modelLbl">Embedding Model</span><select id="textModel"></select></div><div class="ctl wide"><span class="lbl">Compare</span><select id="cmpModel"></select></div><p class="hint" id="modelNote" style="display:none"></p></div>
+    <div class="row gate" id="actions"><button id="play" class="primary">Play the hour</button><button id="fullmap" hidden>Full map</button><button id="golive">Go live</button><button id="timelineBtn" hidden>Timeline</button></div>
     <div class="stats gate" id="stats"><span id="s-time"></span><span id="s-map"></span><span id="s-arr"></span></div>
     <div class="ctl wide" id="r-viewRow" hidden><span class="lbl">Viewing</span><span id="r-view" class="val left">off</span></div>
   </section>
@@ -179,7 +193,7 @@ try { const s = JSON.parse(sessionStorage.getItem('jet.snap') || 'null'); sessio
     </details>
   </div>
   <div class="tabpane controls gate" id="t-method" role="tabpanel" hidden>
-    <p class="hint" id="m-hint">New items are placed beside their nearest neighbours by meaning (Batched RevAdopt), and every so often the whole map is quietly re-laid out so it keeps fitting what has arrived (quiet rebuild, NodeGardener).</p>
+    <p class="hint" id="m-hint" hidden>New items are placed beside their nearest neighbours by meaning (Batched RevAdopt), and every so often the whole map is quietly re-laid out so it keeps fitting what has arrived (quiet rebuild, NodeGardener).</p>
     <div class="controls" id="m-play"><h3>Playback</h3>
     <div class="ctl"><span class="lbl">Playback speed</span><input id="speed" type="range" min="1" max="120" value="10"><span class="val"><span id="speedv">10</span>× real time</span></div>
     <div class="ctl"><span class="lbl">Update every<small>flush interval</small></span><select id="interval"><option value="0.1">0.1 s</option><option value="0.25">0.25 s</option><option value="0.5" selected>0.5 s</option><option value="1">1 s</option><option value="2">2 s</option><option value="5">5 s</option><option value="10">10 s</option><option value="30">30 s</option></select><span class="val unit">of stream time</span></div>
@@ -195,7 +209,7 @@ try { const s = JSON.parse(sessionStorage.getItem('jet.snap') || 'null'); sessio
     <div class="ctl check"><span class="lbl">Label words</span><label><input type="checkbox" id="nsfwOn" checked> hide adult words</label></div>
   </div>
   <div class="tabpane controls gate" id="t-eval" role="tabpanel" hidden>
-    <p class="hint">Measurements of how faithfully the map keeps each item beside its true neighbours by meaning, and what each step costs. They are for checking the method; the map works without them.</p>
+    <!-- <p class="hint">Measurements of how faithfully the map keeps each item beside its true neighbours by meaning, and what each step costs. They are for checking the method; the map works without them.</p> -->
     <details class="controls" id="g-eval" data-remember><summary>Evaluation (for researchers)</summary>
       <div class="ctl check"><span class="lbl">Animate each placement<small>solver path</small></span><label><input type="checkbox" id="settleOn"> start → final position</label></div>
       <div class="ctl"><span class="lbl indent">duration</span><input id="settleMs" type="range" min="0" max="1500" step="50" value="500"><span class="val"><span id="settlev">500</span> ms</span></div>
@@ -255,7 +269,7 @@ try { const s = JSON.parse(sessionStorage.getItem('jet.snap') || 'null'); sessio
   <div class="ctl wide"><span class="lbl">Label<small>colours and legend</small></span><select id="up-label"></select></div>
   <div class="ctl wide"><span class="lbl">Date<small>a time axis</small></span><select id="up-date"></select></div>
   <div class="row"><button id="up-go" class="primary">Map it</button><button id="up-cancel">Cancel</button></div></dialog>
-<footer><div id="fitbar" hidden><span id="fitbar-text"></span><button id="fitbar-go" class="primary">Fit and play from here</button><button id="fitbar-no">Cancel</button></div><canvas id="timeline"></canvas><canvas id="lineage" hidden></canvas></footer>
+<footer><div id="player" hidden><button id="pp" aria-label="Pause"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="1.5" width="3" height="9" rx="0.8" fill="currentColor"/><rect x="7" y="1.5" width="3" height="9" rx="0.8" fill="currentColor"/></svg></button></div><div id="fitbar" hidden><span id="fitbar-text"></span><button id="fitbar-go" class="primary">Fit and play from here</button><button id="fitbar-no">Cancel</button></div><canvas id="timeline"></canvas><canvas id="lineage" hidden></canvas></footer>
 <script type="module" src="./main.js"></script>
 </body>
 </html>
