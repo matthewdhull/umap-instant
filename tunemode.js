@@ -127,6 +127,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }`;
 const FOLLOW_OMEGA = 10;   // spring rate (1/s): lags a moving target by about 0.2 s, settles onto a still one in about 0.6 s
 
+// Where each wrapped line of an element's text starts (character offsets), read from the rendered layout: the tour's terminal
+// deletes the shown text a line at a time from the bottom between lines (2026-11-30).
+function lineStarts(el) {
+  const node = el.firstChild, starts = [0]; if (!node || node.nodeType !== 3) return starts;
+  const r = document.createRange(); let top = null;
+  for (let i = 0; i < node.length; i++) { r.setStart(node, i); r.setEnd(node, i + 1); const rc = r.getClientRects()[0]; if (!rc || !rc.width) continue; if (top === null) top = rc.top; else if (rc.top > top + 2) { starts.push(i); top = rc.top; } }
+  return starts;
+}
 export class TuneMode {
   // ctx: { device, engine, data, renderer, state, drawFrame, status, rebuildRegions(), rebuild(reason) -> Promise, panel helpers via $ }
   constructor(ctx) {
@@ -143,7 +151,7 @@ export class TuneMode {
     const { engine, status } = this.ctx, n = this.nBase;
     await this.settleOff(); await this.ensureFit();
     if (this.ctx.staticMap && !this.prefetched) { this.prefetched = true; setTimeout(() => this.fit?.prefetchLists(), 1000); }   // the full lists (any k up to 64) in the background
-    this.syncFromEngine(); this.S.startedXY = engine.pos.slice(0, n * 2); this.fit.markReference(); this.S.startKey = this.key(pre || this.P); this.S.startP = { ...(pre || this.P) }; if (!this.openP) this.openP = { ...this.S.startP };   // every change is computed from this map; openP: the settings the page opened with, for Undo
+    this.syncFromEngine(); this.S.startedXY = engine.pos.slice(0, n * 2); this.fit.markReference(); this.S.startKey = this.key(pre || this.P); this.S.startP = { ...(pre || this.P) }; if (!this.openP) { this.openP = { ...this.S.startP }; this.openXY = this.S.startedXY.slice(); }   /* openXY: the map before any tuning, for Reset */   // every change is computed from this map; openP: the settings the page opened with, for Undo
     this.setupCarry();   // arrivals are carried by their nearest base points on the opening map
     this.active = true; this.ctx.state.tuneMode = true; /* this.ctx.shrinkRegions(); */ this.ctx.holdLabels(); /* this.show(); */ this.initParams(); if (!this.wired) this.wire(); if (!this.shownOnce) this.showValues(); this.shownOnce = true; if (!this.looping) this.loop();   /* 2026-11-30: no redraw of the controls on entering once they have been shown: the run opens between the capture listener and the control's own handler of the same key press or click, and a redraw from this.P put the control back to its old value (Spectral -> PCA ran unchanged and ended in 3 ms) */   // the regions and chips shrink away
     status('Tuning the base map: each change moves the map; arrivals move with it');
@@ -410,7 +418,7 @@ export class TuneMode {
 
   // ---- panel (index.html #tune)
   // the settings live in the Tune tab, always there (2026-11-30): show fills them in, nothing is hidden or shown
-  show() { this.initParams(); if (!this.wired) this.wire(); this.showValues(); this.shownOnce = true; }
+  show() { this.initParams(); if (!this.wired) this.wire(); this.showValues(); if (!this.shownOnce) this.openPreset = this.ctx.$('tu-preset').value; this.shownOnce = true; }
   hide() { }
   showValues() {
     const $ = this.ctx.$, P = this.P, f = { k: String, epochs: String, gamma: (v) => (+v).toFixed(1), negRate: String, minDist: (v) => (+v).toFixed(2), spread: (v) => (+v).toFixed(2), restart: (v) => `×${(+v).toFixed(2)}` };
@@ -422,35 +430,106 @@ export class TuneMode {
   }
   // "Show me": moves the sliders through a short tour, each step waiting until its map has settled on screen
   settled() { const S = this.S; return !S.job && !S.finishing && !S.busy && !S.busy3 && !this.F?.on; }
+  // "Show me" (2026-11-30): a tour of every setting, one control at a time. Each control lights up, the caption says what will
+  // happen, the control moves, and the map is held once it has settled; then the control goes back to where it was. While the
+  // tour runs, Previous and Next (#tu-demoNav, shown only then) skip between controls; a skipped control goes back at once.
+  // Before: Neighbours, Min distance and Spread only (the old step list is kept in a comment below).
+  demoChapters() {
+    const P0 = { ...this.P }, r = (v) => +(+v).toPrecision(2), lrLo = r(P0.lr / 10), lrHi = r(Math.min(1, P0.lr * 5)), otherOpt = P0.optimizer === 'adam' ? 'sgd' : 'adam';
+    const inits = ['spectral', 'pca', 'random'].filter((x) => x !== P0.init), initName = { spectral: 'Spectral', pca: 'PCA', random: 'Random' };
+    const initText = { random: 'Initialization Random: the fit starts from scattered points, so the map settles into a different arrangement.', spectral: 'Initialization Spectral: the fit starts from the shape of the neighbour graph, as umap-learn does.', pca: 'Initialization PCA: the fit starts from the two main directions of the data, so the overall layout follows them.' };
+    const ch = [
+      { key: 'k', name: 'Neighbours', back: P0.k, steps: [[5, 'Neighbours 5: each item listens to only its 5 nearest, so the map breaks into many small, tight groups.'], [50, 'Neighbours 50: each item listens to 50, so groups merge into broader regions.']] },
+      { key: 'minDist', name: 'Min distance', back: P0.minDist, steps: [[0.6, 'Min distance 0.6: similar items may no longer sit close, so clumps loosen into an even cloud.']] },
+      { key: 'spread', name: 'Spread', back: P0.spread, steps: [[2.5, 'Spread 2.5: the groups scale out.']] },
+      { key: 'gamma', name: 'Repulsion', back: P0.gamma, steps: [[1, 'Repulsion 1: unrelated items push apart only gently, so groups crowd together.'], [10, 'Repulsion 10: unrelated items push hard, so the gaps between groups widen.']] },
+      { key: 'negRate', name: 'Negative samples', back: P0.negRate, steps: [[1, 'Negative samples 1: each item is pushed away from one random item per step, so groups blur into each other.'], [20, 'Negative samples 20: twenty pushes per step, so groups separate cleanly.']] },
+      { key: 'lr', name: 'Learning rate', back: P0.lr, steps: [[lrLo, `Learning rate ${lrLo}: tiny steps, so the map barely moves.`], [lrHi, `Learning rate ${lrHi}: big steps, so the map reshapes quickly and may shake.`]] },
+      { key: 'epochs', name: 'Epochs', back: P0.epochs, steps: [[100, 'Epochs 100: a short fit, so the map stops before it has fully settled.']] },
+      { key: 'anneal', name: 'Anneal', back: P0.anneal, steps: [[!P0.anneal, P0.anneal ? 'Anneal off: the step size never shrinks, so the map keeps moving and slowly forgets where it started.' : 'Anneal on: the step size shrinks to zero, so the map comes to rest.', { hold: P0.anneal ? 6000 : 0 }]] },
+      { key: 'optimizer', name: 'Optimizer', back: P0.optimizer, steps: [[otherOpt, otherOpt === 'sgd' ? 'Optimizer SGD: plain stochastic gradient descent, as in umap-learn; each item takes the same size of step.' : 'Optimizer Adam: each item\'s step size adapts to its recent moves, so the map settles in fewer steps.']] },
+      { key: 'init', name: 'Initialization', back: P0.init, steps: inits.map((x) => [x, initText[x]]) },
+    ].filter((c) => !(this.d3 && (c.key === 'optimizer' || c.key === 'init')));   // 3D: SGD, and refits start from the flat map
+    const fmt = (c, v) => c.key === 'init' ? initName[v] : c.key === 'optimizer' ? (v === 'adam' ? 'Adam' : 'SGD') : c.key === 'anneal' ? (v ? 'on' : 'off') : String(v);
+    for (const c of ch) c.steps.push([c.back, `${c.name} back to ${fmt(c, c.back)}.`]);
+    return ch;
+  }
+  demoSet(key, v) {   // moves a control as a person would: its value, then the input event its own handler (and main.js) listens for
+    const el = this.ctx.$('tu-' + key); if (!el) return;
+    if (el.type === 'checkbox') el.checked = !!v; else el.value = key === 'lr' ? Math.log10(v) : v;
+    el.dispatchEvent(new Event('input'));
+  }
   async demo() {
-    const $ = this.ctx.$, P = this.P, k0 = P.k, md0 = P.minDist, sp0 = P.spread, steps = [
-      ['k', 5, 'Neighbours 5: each item listens to only its 5 nearest, so the map breaks into many small, tight groups.'],
-      ['k', 50, 'Neighbours 50: each item listens to 50, so groups merge into broader regions.'],
-      ['k', k0, `Neighbours back to ${k0}.`],
-      ['minDist', 0.6, 'Min distance 0.6: similar items may no longer sit close, so clumps loosen into an even cloud.'],
-      ['minDist', md0, `Min distance back to ${md0}: tight clumps again.`],
-      ['spread', 2.5, 'Spread 2.5: the groups scale out.'],
-      ['spread', sp0, `Spread back to ${sp0}. Now try the sliders yourself.`]];
+    /* before 2026-11-30: steps = [['k', 5, ...], ['k', 50, ...], ['k', k0, ...], ['minDist', 0.6, ...], ['minDist', md0, ...], ['spread', 2.5, ...], ['spread', sp0, ...]] */
+    const $ = this.ctx.$;
     if (!this.active) await this.ctx.ensureTuning?.(); if (!this.active) return;   // the tour runs as a tuning run
-    this.demoOn = true; const btn = $('tu-demo'), cap = $('tu-demoCap'); btn.textContent = 'Stop'; cap.hidden = false;
-    const wait = async (ms) => { const t = performance.now() + ms; while (this.demoOn && performance.now() < t) await new Promise((r) => setTimeout(r, 50)); };
-    let done = false;
+    const ch = this.demoChapters();
+    this.demoOn = true; this.demoJump = null; const btn = $('tu-demo'), cap = $('tu-demoCap'), nav = $('tu-demoNav'), pos = $('tu-demoPos'); this.demoBtn(true); clearTimeout(this.capTimer); nav.hidden = false; pos.hidden = false;
+    const live = () => this.demoOn && this.active && this.demoJump == null;
+    const wait = async (ms) => { const t = performance.now() + ms; while (live() && performance.now() < t) await new Promise((r) => setTimeout(r, 50)); };
+    let done = false, ci = 0;
     try {
-      for (const [key, v, text] of steps) {
-        if (!this.demoOn || !this.active) break;
-        // the control lights up first and the caption says what will happen; then it moves, and the result is held
-        const el = $('tu-' + key), row = el.closest('.ctl'), help = row?.nextElementSibling;
+      while (ci < ch.length && this.demoOn && this.active) {
+        const c = ch[ci], el = $('tu-' + c.key), row = el.closest('.ctl'); this.demoJump = null; this.demoCi = ci;
+        $('tu-prev').disabled = ci === 0; $('tu-next').setAttribute('aria-label', ci === ch.length - 1 ? 'Finish the tour' : 'Next setting'); pos.textContent = `${c.name} · ${ci + 1} of ${ch.length}`;
         for (const x of document.querySelectorAll('#tune .demo-hl')) x.classList.remove('demo-hl');
-        row?.classList.add('demo-hl'); if (help?.classList.contains('tu-help')) help.classList.add('demo-hl'); row?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        cap.textContent = text; await wait(1600); if (!this.demoOn) break;
-        el.value = v; el.dispatchEvent(new Event('input'));
-        await wait(300); while (this.demoOn && this.active && !this.settled()) await new Promise((r) => setTimeout(r, 100));
-        await wait(3000);
+        row?.classList.add('demo-hl'); row?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        for (const [v, text, opt] of c.steps) {
+          // the control lights up and the caption says what will happen; then it moves, and the result is held
+          /* was: cap.textContent = text; await wait(1600); */ await this.say(text, live); await wait(900); if (!live()) break;
+          this.demoSet(c.key, v);
+          if (opt?.hold) { await wait(opt.hold); continue; }   // anneal off never settles: held for a fixed time
+          await wait(300); while (live() && !this.settled()) await new Promise((r) => setTimeout(r, 100));
+          await wait(3000);
+        }
+        if (this.demoJump != null) {   // skipped: this control goes back at once, and the tour moves on
+          if (this.P[c.key] !== c.back) this.demoSet(c.key, c.back);
+          ci = Math.max(0, Math.min(ch.length, this.demoJump)); continue;
+        }
+        ci++;
       }
-      done = this.demoOn;
+      done = this.demoOn && ci >= ch.length; if (done) this.say('Now try the settings yourself.');
     } finally { this.demoStop(done); }
   }
-  demoStop(keepCaption = false) { const $ = this.ctx.$; this.demoOn = false; for (const x of document.querySelectorAll('#tune .demo-hl')) x.classList.remove('demo-hl'); $('tu-demo').textContent = 'Show me'; $('tu-demoCap').hidden = !keepCaption; }
+  demoBtn(on) { const b = this.ctx.$('tu-demo'); b.classList.toggle('on', on); b.querySelector('.t').textContent = on ? 'Stop' : 'Show me'; }   // play icon and Show me, or stop icon and Stop
+  // The tour's terminal (2026-11-30): say() erases the line shown letter by letter, then types the new one; unsay() erases it and
+  // closes the terminal. A newer call supersedes one in progress (token); alive() false stops the typing where it is.
+  // Reduced motion: lines appear and go at once.
+  say(text, alive = () => true) {
+    const box = this.ctx.$('tu-demoCap'), tx = box.querySelector('.tx'), tok = this.sayTok = (this.sayTok || 0) + 1, step = (ms) => new Promise((r) => setTimeout(r, ms));
+    box.hidden = false; box.classList.remove('bye');
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) { tx.textContent = text; return Promise.resolve(true); }
+    return (async () => {
+      box.classList.add('typing');
+      try {
+        /* was: letter by letter, a few letters a tick (const k = ...; slice(0, -k) every 6 ms) */
+        // between lines: the shown text goes a wrapped line at a time from the bottom, so the cursor climbs to the top line (45 ms a line)
+        const starts = lineStarts(tx);
+        while (tx.textContent.length) { if (tok !== this.sayTok) return false; const cut = starts.length > 1 ? starts.pop() : 0; tx.textContent = tx.textContent.slice(0, cut).replace(/\s+$/, ''); await step(45); }
+        for (let i = 1; i <= text.length; i++) { if (tok !== this.sayTok || !alive()) return false; tx.textContent = text.slice(0, i); await step(16); }
+        return true;
+      } finally { if (tok === this.sayTok) box.classList.remove('typing'); }
+    })();
+  }
+  async unsay() {
+    const box = this.ctx.$('tu-demoCap'), tx = box.querySelector('.tx'), tok = this.sayTok = (this.sayTok || 0) + 1, step = (ms) => new Promise((r) => setTimeout(r, ms));
+    if (box.hidden) return;
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) { box.classList.add('typing'); while (tx.textContent.length) { if (tok !== this.sayTok) return; tx.textContent = tx.textContent.slice(0, -1); await step(10); } box.classList.remove('typing'); await step(250); if (tok !== this.sayTok) return; box.classList.add('bye'); await step(260); }
+    if (tok === this.sayTok) { box.hidden = true; box.classList.remove('bye'); tx.textContent = ''; }
+  }
+  demoGo(d) { if (this.demoOn) this.demoJump = Math.max(0, (this.demoJump ?? this.demoCi ?? 0) + d); }   // clicks before the tour has moved add up   // Previous / Next: the control before or after the one shown
+  // Reset (2026-11-30): the settings the page opened with and the map it opened with, exactly (the opening map is kept from the
+  // first tuning run). Within a run, these settings are its opening settings, so finish() puts the opening map back with no
+  // steps run, and the screen glides onto it. Undo, unchanged, gives back the opening settings fitted from where the map is.
+  async reset() {
+    if (this.demoOn) this.demoStop();
+    if (!this.active) await this.ctx.ensureTuning?.(); if (!this.active || this.d3 || !this.openP || !this.openXY) return;
+    const $ = this.ctx.$, k0 = this.P.k, e0 = this.P.epochs;
+    Object.assign(this.P, this.openP); this.AB = abFor(this.P); this.mode = 'move'; $('tu-preset').value = this.openPreset || 'page'; this.showValues();
+    this.S.startedXY = this.openXY.slice(); this.S.startKey = this.key(this.openP); this.S.startP = { ...this.openP }; this.S.lastInput = performance.now();
+    if (this.P.k !== k0 || this.P.epochs !== e0) await this.setK(this.P.k); else this.changed();
+  }
+  demoStop(keepCaption = false) { const $ = this.ctx.$; this.demoOn = false; for (const x of document.querySelectorAll('#tune .demo-hl')) x.classList.remove('demo-hl'); this.demoBtn(false); clearTimeout(this.capTimer); if (keepCaption) this.capTimer = setTimeout(() => this.unsay(), 10000); else this.unsay();   /* the last line stays 10 s, then erases and the terminal closes; a stop closes it now */ $('tu-demoNav').hidden = true; $('tu-demoPos').hidden = true; this.demoJump = null; }
   showState() {
     const $ = this.ctx.$, S = this.S, j = S.job; if (!$('tune')) return;
     if (this.d3) { $('tu-state').textContent = S.busy3 ? '3D · moving…' : S.lastMs ? `3D · done in ${S.lastMs.toFixed(0)} ms` : '3D · ready'; return; }
@@ -473,6 +552,7 @@ export class TuneMode {
     $('tu-mode').addEventListener('change', (e) => { this.mode = e.target.value; this.showValues(); });
     $('tu-preset').addEventListener('input', async (e) => { if (e.target.value === 'custom') return; const was = this.P.k, r = this.P.restart; Object.assign(this.P, PRESETS[e.target.value](this.nBase)); this.P.restart = r; this.AB = abFor(this.P); this.showValues(); if (this.P.k !== was) await this.setK(this.P.k); else this.changed(); });
     $('tu-demo').addEventListener('click', () => (this.demoOn ? this.demoStop() : this.demo()));
+    $('tu-prev').addEventListener('click', () => this.demoGo(-1)); $('tu-next').addEventListener('click', () => this.demoGo(1)); $('tu-reset').addEventListener('click', () => this.reset());
     // any change by hand stops the demo (the demo's own slider moves are untrusted events)
     for (const ev of ['input', 'change']) $('tune').addEventListener(ev, (e) => { if (e.isTrusted && this.demoOn) this.demoStop(); }, true);
     // Undo: the settings the page opened with. Within the first run they give back the opening map exactly (finish()

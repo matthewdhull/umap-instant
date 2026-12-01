@@ -86,7 +86,7 @@ function loadTitle() {
   $('lc-title').textContent = (n ? `Laying out ${n.toLocaleString()} ${what}` : SRC.static ? `Loading ${what}` : `Building a map of ${what}`) + ` · step ${LOAD.i + 1} of ${loadSteps().length}`;
 }
 function loadStep(i) { if (!LOAD.on) return; LOAD.i = i; $('lc-step').textContent = loadSteps()[i]; [...$('lc-bar').children].forEach((b, k) => { b.className = k < i ? 'done' : k === i ? 'now' : ''; }); loadTitle(); }
-function gate(on) { const a = document.querySelector('aside'); a.classList.toggle('loading', on); for (const el of a.querySelectorAll('.gate')) el.inert = on; }
+function gate(on) { const a = document.querySelector('aside'); a.classList.toggle('loading', on); for (const el of document.querySelectorAll('aside .gate, header .gate')) el.inert = on; }   // header: the time switches (2026-11-30)
 function loadDone(failed = false) {
   if (!LOAD.on) return;
   // a live source opens at its latest loaded post: the card stays up while the rest of the window is placed
@@ -190,8 +190,9 @@ function strandedCurve(binSec) { const out = new Map(); for (const [b10, e] of s
 function updateReadouts(st) {
   $('r-time').textContent = SRC.static ? (SRC.timeAxis ? `up to ${tLabel(state.clock)}` : `${engine.n.toLocaleString()} of ${data.n.toLocaleString()} placed`) : `${mmss(state.clock)} of stream time · latest post ${wall(engine.n > data.nBase ? data.wallS[engine.n - 1] : data.baseSeconds)} local`;
   // the panel's stats line, every figure with its words: "Stream clock 32:45 · 17,889 posts on map · +10 in the last update"
-  $('s-time').innerHTML = noTime() ? '' : SRC.static ? `Up to <b>${tLabel(state.clock)}</b>` : `Stream clock <b>${tLabel(state.clock)}</b>`; $('s-map').innerHTML = `<b>${(engine.n - engine.deadPlaced).toLocaleString()}</b> ${SRC.noun} on map`;
+  $('s-time').innerHTML = noTime() || SRC.static ? '' : `Stream clock <b>${tLabel(state.clock)}</b>`;   /* a dated table's "Up to …" joins the count under the map's title (2026-11-30); was SRC.static ? `Up to <b>…</b>` */ /* $('s-map').innerHTML = `<b>${...}</b> ${SRC.noun} on map`; -- the count moved under the map's title (2026-11-30) */ $('capcount').textContent = `${(engine.n - engine.deadPlaced).toLocaleString()} ${SRC.noun}` + (SRC.static && !noTime() ? ` · up to ${tLabel(state.clock)}` : '');
   $('s-arr').innerHTML = st ? `<b class="arr">+${st.w.toLocaleString()}</b> in the last update` : '';
+  $('stats').hidden = !$('s-time').innerHTML && !$('s-arr').innerHTML;   // nothing left to say (an undated table): the line takes no space, so the menus move up (2026-11-30)
   if (!st) return; const thr = threshold(); const kept = [], settle = []; let stranded = 0;
   for (let r = 0; r < st.w; r++) { const p = st.start + r; kept.push(scores[p] * K); settle.push(engine.settleDist[p]); if (scores[p] < thr) stranded++; }
   $('r-mapsize').textContent = st.n.toLocaleString(); $('r-arrivals').textContent = `${st.w.toLocaleString()} posts (${mmss(st.tFirst)} → ${mmss(st.tLast)})`;
@@ -809,8 +810,9 @@ function layoutChips() {
     let cx, cy, fx, fy, w, h;
     if (!lite) {   // anchor the chip just above the visible spread of the region's points (1.5 standard deviations of their vertical spread, 12 to 60 px)
       const lift = Math.min(60, Math.max(12, 1.5 * r.sdy * v.scale / dpr)) + 8; cx = cxs; cy = cys - lift; fx = fxs; fy = fys - lift; w = 7 * r.name.length + 70; h = 22;
+      if (fx - w / 2 < 4 || fx + w / 2 > W - 4 || fy - h / 2 < 4 || fy + h / 2 > H - 4) return;   // whole or absent, like a plain name: never cut by the map's edge (2026-11-30)
     } else {   // a plain name sits on its region's centre
-      cx = cxs; cy = cys; fx = fxs; fy = fys; w = 6.2 * words.join(' · ').length + 6 + 2 * LITE_PAD; h = 14 + 2 * LITE_PAD;
+      cx = cxs; cy = cys; fx = fxs; fy = fys; w = 6.2 * words.join(' · ').length + 18 + 2 * LITE_PAD; h = 20 + 2 * LITE_PAD;   /* the plain name is a pill as tall as a chip (2026-11-30) */
       if (fx - w / 2 + LITE_PAD < 4 || fx + w / 2 - LITE_PAD > W - 4 || fy - h / 2 + LITE_PAD < 4 || fy + h / 2 - LITE_PAD > H - 4) return;   // a plain name is whole or absent: never cut by the map's edge
     }
     if (!fits(fx, fy, w, h)) return; placed.push({ x: fx, y: fy, w, h });
@@ -1041,7 +1043,7 @@ function updateLiveBadge() {
   const catching = state.catchingUp && !state.loadingLatest;
   b.classList.toggle('on', state.live || catching); b.textContent = catching ? 'CATCHING UP' : state.live ? (state.playing ? (state.worker ? 'LIVE · browser' : 'LIVE · relay') : 'LIVE · paused') : '';
   if (!SRC.static) showFooter(state.live || catching);
-  $('golive').textContent = (state.ws || (state.worker && (!FRESH || state.live))) ? 'Leave live' : 'Go live';
+  { const on = !!(state.ws || (state.worker && (!FRESH || state.live))); $('golive').querySelector('.t').textContent = on ? 'Leave live' : 'Go live'; $('golive').classList.toggle('on', on); }   /* a header switch with an icon (2026-11-30): was $('golive').textContent = ... */
 }
 // the timeline as the live player: shown only while live (or going live), sliding up from the bottom; the map is redrawn
 // through the slide so it follows its shrinking frame
@@ -1256,7 +1258,7 @@ function reloadFull(why) {
 function reopen(why) {
   if (why === 'Tuning') pickTab('t-tune'); else if (why === 'The 3D view') $('view3d')?.click();
   else if (why === 'Keep settling') { const k = $('keepSettling'); if (k && !k.checked) { k.checked = true; k.dispatchEvent(new Event('change')); } }
-  else if (why === 'Colouring by how well placed') { $('mode').value = '3'; $('mode').dispatchEvent(new Event('change')); }
+  else if (why === 'Coloring by how well placed') { $('mode').value = '3'; $('mode').dispatchEvent(new Event('change')); }
 }
 function takeFullView() { try { const v = JSON.parse(sessionStorage.getItem(FULL_VIEW_KEY) || 'null'); sessionStorage.removeItem(FULL_VIEW_KEY); return v && v.source === SOURCE ? v : null; } catch { return null; } }
 // the map the page asked to keep across a reload (reloadWith), if it is this load's: read once
@@ -1293,8 +1295,8 @@ async function preloadMaps() {
 function modelOptions() {
   const sel = $('textModel'), cmp = $('cmpModel'); if (!sel || !MODELS) return;
   const have = (k) => k === MODEL || MOD.xy.has(k), tag = (k) => (have(k) || !MOD.ready ? '' : ' · not fitted yet');
-  sel.innerHTML = Object.entries(MODELS).map(([k, m]) => `<option value="${k}">${m.label}${tag(k)}</option>`).join(''); sel.value = MOD.shown;
-  if (cmp) { cmp.innerHTML = '<option value="">nothing (one map)</option>' + Object.keys(MODELS).filter((k) => k !== MOD.shown).map((k) => `<option value="${k}"${have(k) ? '' : ' disabled'}>${mshort(k)}${have(k) ? '' : ' (not fitted yet)'}</option>`).join(''); cmp.value = MOD.cmp ? MOD.cmp.right : ''; cmp.disabled = !switchable(); }
+  sel.innerHTML = Object.entries(MODELS).map(([k, m]) => `<option value="${k}">${plainName(m.label)}${tag(k)}</option>`).join('');   /* plainName: no parentheticals in the menus (2026-11-30) */ sel.value = MOD.shown;
+  if (cmp) { cmp.innerHTML = '<option value="">nothing</option>' + Object.keys(MODELS).filter((k) => k !== MOD.shown).map((k) => `<option value="${k}"${have(k) ? '' : ' disabled'}>${mshort(k)}${have(k) ? '' : ' · not fitted yet'}</option>`).join('');   /* was 'nothing (one map)' and ' (not fitted yet)' */ cmp.value = MOD.cmp ? MOD.cmp.right : ''; cmp.disabled = !switchable(); }
 }
 function modelNote() {
   const A = SRC.agreement || {}, def = defaultModel(KIND), pct = (v) => `${Math.round(100 * v)}%`, one = SRC.one;
@@ -1958,8 +1960,8 @@ function wire() {
   $('play').addEventListener('click', async () => { if (!state.playing) await tuner?.settleOff(); setPlaying(!state.playing); });
   $('pp').addEventListener('click', async () => { if (!state.playing) await tuner?.settleOff(); setPlaying(!state.playing); });   // keep settling hands its map over first
   $('step').addEventListener('click', () => { if (state.playing) setPlaying(false); stepOnce(); });
-  $('golive').addEventListener('click', goLive);
-  $('timelineBtn').addEventListener('click', () => { const on = !document.body.classList.contains('footer-open'); showFooter(on); $('timelineBtn').textContent = on ? 'Hide timeline' : 'Timeline'; });
+  $('golive').addEventListener('click', (e) => { e.preventDefault(); goLive(); });
+  $('timelineBtn').addEventListener('click', (e) => { e.preventDefault(); const on = !document.body.classList.contains('footer-open'); showFooter(on); $('timelineBtn').classList.toggle('on', on); });   /* was: textContent 'Hide timeline' / 'Timeline'; now the switch lights up while the timeline is open (2026-11-30) */
   $('reset').addEventListener('click', resetToBase); wireTail();
 }
 async function resetToBase() { if (state.playing) setPlaying(false); await tuner?.settleOff(); engine.reset(); renderer.updateLabels(0, data.N); await engine.baseRanksReady; scores.fill(0); state.placeBins.clear(); state.ledgerLog = []; state.lastWave = null; state.rebuildMarks = []; state.lastRebuildClock = data.baseSeconds; state.lastRebuildPlayed = playedNow(); recomputeScores(0); updateBaseP5(); applyThreshold(); state.cumulativeMs = 0; state.log = []; state.lastStats = null; setClock(data.baseSeconds); state.achieved = 0; renderer.resetAppear(); state.countFrom = data.baseSeconds; if (view.on) viewExit(); snapClear(); regionHist.clear(); state.histMinute = -1; if (regions) { for (const r of regions.regions) { r.count = r.countBase; r.arr = 0; } regionS.fill(-1); assignRegions(0, data.nBase); regionRates(); recordHistory('base'); showRegion(); } snapOpen('base'); updateReadouts(null); render(); drawTimeline(); legend(); $('play').textContent = playLabel(); status('Back to the starting map.'); }
@@ -1973,7 +1975,7 @@ function wireTail() {
   $('leash').addEventListener('input', (e) => { state.leash = +e.target.value; $('leashv').textContent = e.target.value; });
   $('morphMs').addEventListener('input', (e) => { state.morphMs = 1000 * +e.target.value; $('morphv').textContent = e.target.value; });
   $('budget').value = state.budget; $('budget').addEventListener('change', (e) => { state.budget = Math.max(0, +e.target.value || 0); });
-  $('mode').addEventListener('change', (e) => { if (e.target.value === '3' && needsLoaded('Colouring by how well placed')) return; renderer.mode = +e.target.value; legend(); render(); });
+  $('mode').addEventListener('change', (e) => { if (e.target.value === '3' && needsLoaded('Coloring by how well placed')) return; renderer.mode = +e.target.value; legend(); render(); });
   $('settleMs').addEventListener('input', (e) => { state.settleMs = +e.target.value; $('settlev').textContent = e.target.value; });
   $('boost').addEventListener('input', (e) => { renderer.arrivalBoost = +e.target.value; $('boostv').textContent = e.target.value; render(); });
   $('recent').addEventListener('input', (e) => { renderer.recentWindow = +e.target.value; $('recentv').textContent = e.target.value; render(); });

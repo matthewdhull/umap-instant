@@ -117,5 +117,7 @@ export const defaultModel = (kind) => (kind === 'text' ? 'minilm' : kind === 'im
 
 // the data menu's order (quick to load and worth a look first) and each dataset's first-visit load time in seconds, measured
 // on the public site from an empty browser cache (Apple M-series Mac, 2026-10-24); a repeat visit reads this browser's cache
-export const MENU_ORDER = ['vispubdata', 'arxiv', 'imagewoof', 'movies', 'SuperGPQA', 'ScienceQA', 'asrs', 'california-housing', 'census-income', 'wine-reviews', 'medmcqa'];
+// arXiv last (2026-11-30): it opens a finished map made ahead of time, with no fitting to watch
+// was: ['vispubdata', 'arxiv', 'imagewoof', 'movies', 'SuperGPQA', 'ScienceQA', 'asrs', 'california-housing', 'census-income', 'wine-reviews', 'medmcqa']
+export const MENU_ORDER = ['vispubdata', 'imagewoof', 'movies', 'SuperGPQA', 'ScienceQA', 'asrs', 'california-housing', 'census-income', 'wine-reviews', 'medmcqa', 'arxiv'];
 export const LOAD_S = { vispubdata: 8, imagewoof: 11, movies: 7, SuperGPQA: 12, ScienceQA: 15, asrs: 24, 'california-housing': 7, 'census-income': 17, 'wine-reviews': 37, medmcqa: 37 };
