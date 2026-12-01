@@ -137,14 +137,15 @@ export class TuneMode {
   }
   get nBase() { return this.ctx.data.nBase; }
   // ---- entering: the base rows exactly where they are on screen, nothing moves until a setting changes
-  async enter() {
-    if (this.ctx.cast?.on) return this.enter3();
+  // pre: the settings in force before the change that started this run (the Tune tab starts a run on the first change, 2026-11-30)
+  async enter(pre = null) {
+    if (this.ctx.cast?.on) return this.enter3(pre);
     const { engine, status } = this.ctx, n = this.nBase;
     await this.settleOff(); await this.ensureFit();
     if (this.ctx.staticMap && !this.prefetched) { this.prefetched = true; setTimeout(() => this.fit?.prefetchLists(), 1000); }   // the full lists (any k up to 64) in the background
-    this.syncFromEngine(); this.S.startedXY = engine.pos.slice(0, n * 2); this.fit.markReference(); this.S.startKey = this.key(); this.S.startP = { ...this.P };   // every change is computed from this map
+    this.syncFromEngine(); this.S.startedXY = engine.pos.slice(0, n * 2); this.fit.markReference(); this.S.startKey = this.key(pre || this.P); this.S.startP = { ...(pre || this.P) }; if (!this.openP) this.openP = { ...this.S.startP };   // every change is computed from this map; openP: the settings the page opened with, for Undo
     this.setupCarry();   // arrivals are carried by their nearest base points on the opening map
-    this.active = true; this.ctx.state.tuneMode = true; this.ctx.shrinkRegions(); this.show(); if (!this.looping) this.loop();   // the regions and chips shrink away
+    this.active = true; this.ctx.state.tuneMode = true; this.ctx.shrinkRegions(); /* this.show(); */ this.initParams(); if (!this.wired) this.wire(); if (!this.shownOnce) this.showValues(); this.shownOnce = true; if (!this.looping) this.loop();   /* 2026-11-30: no redraw of the controls on entering once they have been shown: the run opens between the capture listener and the control's own handler of the same key press or click, and a redraw from this.P put the control back to its old value (Spectral -> PCA ran unchanged and ended in 3 ms) */   // the regions and chips shrink away
     status('Tuning the base map: each change moves the map; arrivals move with it');
   }
   // the base map's own LiveFit (neighbour lists, graph and settings of the live map's fit), made once
@@ -158,10 +159,15 @@ export class TuneMode {
       const shipped = this.ctx.state.shippedLists;   // lists that came with the dataset (arXiv): k up to theirs, never searched
       if (shipped && shipped.n === n && this.fit.useLists(shipped.idx, shipped.dist, shipped.k)) { this.fit.noSearch = true; this.ctx.$('tu-k').max = shipped.k; }
       else if (!(this.ctx.staticMap && this.fit.useLists(engine.knnIdx, engine.knnDist, 15))) await this.fit.neighbours();
-      Object.assign(this.P, PRESETS.page(n));
-      const s = data.baseMeta?.handoff?.settings; if (s) { try { Object.assign(this.P, tunedFromParam(s)); } catch { /* keep the live map's fit settings */ } }
-      this.AB = abFor(this.P); await this.fit.ensureK(this.P.k, () => status('Tune: neighbour lists for a larger k…')); await this.fit.setK(this.P.k, this.P.epochs);
+      this.initParams(); await this.fit.ensureK(this.P.k, () => status('Tune: neighbour lists for a larger k…')); await this.fit.setK(this.P.k, this.P.epochs);
     }
+  }
+  // the live map's fit settings (or the ones a hand-off carried), once: shown in the Tune tab before any run starts
+  initParams() {
+    if (this.paramsSet) return; this.paramsSet = true; const data = this.ctx.data;
+    Object.assign(this.P, PRESETS.page(this.nBase));
+    const s = data.baseMeta?.handoff?.settings; if (s) { try { Object.assign(this.P, tunedFromParam(s)); } catch { /* keep the live map's fit settings */ } }
+    this.AB = abFor(this.P);
   }
   // ---- keep settling: once the fit is done the optimizer keeps running on the GPU at a small constant learning rate
   // (SETTLE_LR of the fit's), so the map never freezes: rows held firmly by their neighbours barely move, loosely held
@@ -211,12 +217,15 @@ export class TuneMode {
   }
   // ---- tuning in 3D (cast3d.js does the computing): its own settings, starting from the lift's; each change computed from
   // the 3D map tuning opened on, glided in; leaving 3D afterwards flattens the result into the 2D map
-  async enter3() {
+  async enter3(pre = null) {
     const cast = this.ctx.cast; this.d3 = true; this.P2 = this.P;
     if (!this.P3) this.P3 = { ...cast.liftSettings, optimizer: 'sgd', init: 'spectral', restart: 0.2 };
     this.P = this.P3; this.AB = abFor(this.P);
     if (cast.fit.graph.k !== this.P.k || cast.fit.graph.epochs !== this.P.epochs) await cast.setK(this.P.k, this.P.epochs);
     cast.markRef(); this.S.startKey = this.key(); this.S.startP = { ...this.P };
+    // the change that started this run was made to the 2D settings shown: it moves to the 3D settings, and the 2D ones go back
+    if (pre) for (const k of Object.keys(pre)) if (pre[k] !== this.P2[k]) { this.P[k] = this.P2[k]; this.P2[k] = pre[k]; }
+    this.AB = abFor(this.P); this.showValues();
     this.active = true; this.ctx.state.tuneMode = true; this.show(); if (!this.looping) this.loop();
     this.ctx.status('Tuning the 3D map: each change is computed from this 3D map; 2D afterwards keeps the result');
   }
@@ -236,7 +245,7 @@ export class TuneMode {
   syncFromEngine() { const n = this.nBase, enc = this.ctx.device.createCommandEncoder(); enc.copyBufferToBuffer(this.ctx.engine.posBuf, 0, this.fit.posBuf, 0, n * 8); enc.copyBufferToBuffer(this.ctx.engine.posBuf, 0, this.fit.nextPosBuf, 0, n * 8); this.ctx.device.queue.submit([enc.finish()]); }
 
   changed(restart = false) { if (!this.active) return; this.S.pending = restart || this.mode === 'refit' ? 'refit' : 'move'; this.S.lastInput = performance.now(); }
-  async setK(k) { if (this.S.kBusy) { this.S.kPending = k; return; } this.S.kBusy = true; const G = () => (this.d3 ? this.ctx.cast.fit.graph : this.fit.graph); try { while (this.S.inflight || this.S.busy || this.S.busy3) await new Promise((r) => setTimeout(r, 2)); if (this.d3) await this.ctx.cast.setK(k, this.P.epochs); else { await this.fit.ensureK(k, () => this.ctx.status('Tune: neighbour lists for a larger k…')); await this.fit.setK(k, this.P.epochs); } this.changed(); } finally { this.S.kBusy = false; } if (this.S.kPending != null && (this.S.kPending !== G().k || this.P.epochs !== G().epochs)) { const k2 = this.S.kPending; this.S.kPending = null; await this.setK(k2); } else this.S.kPending = null; }
+  async setK(k) { if (!this.active) return;   /* before a run: the run applies it when it begins (main.js tuneApply) */ if (this.S.kBusy) { this.S.kPending = k; return; } this.S.kBusy = true; const G = () => (this.d3 ? this.ctx.cast.fit.graph : this.fit.graph); try { while (this.S.inflight || this.S.busy || this.S.busy3) await new Promise((r) => setTimeout(r, 2)); if (this.d3) await this.ctx.cast.setK(k, this.P.epochs); else { await this.fit.ensureK(k, () => this.ctx.status('Tune: neighbour lists for a larger k…')); await this.fit.setK(k, this.P.epochs); } this.changed(); } finally { this.S.kBusy = false; } if (this.S.kPending != null && (this.S.kPending !== G().k || this.P.epochs !== G().epochs)) { const k2 = this.S.kPending; this.S.kPending = null; await this.setK(k2); } else this.S.kPending = null; }
 
   // ---- carrying arrivals: rows alive after the base, their base points now
   setupCarry() {
@@ -271,7 +280,7 @@ export class TuneMode {
   // ---- jobs: move (from the map on screen, pinned against drift) or refit (from the start, aligned, then a glide)
   // the base is moving only while a chunk is applied; a placement flush (main.js) waits on tuneWait, then goes before the next chunk
   setBusy(b) { const st = this.ctx.state; if (b === !!st.tuneBusy) return; st.tuneBusy = b; if (b) st.tuneWait = new Promise((r) => { this.release = r; }); else { this.release?.(); this.release = null; } }
-  key() { const P = this.P; return [P.k, P.minDist, P.spread, P.optimizer, P.init, P.lr, P.anneal, P.epochs, P.gamma, P.negRate, P.restart].join('|'); }
+  key(P = this.P) { return [P.k, P.minDist, P.spread, P.optimizer, P.init, P.lr, P.anneal, P.epochs, P.gamma, P.negRate, P.restart].join('|'); }
   // A change is computed in the background from the map tune mode opened on (move: warm start from it with the learning rate
   // restarted at a fraction; refit: from the start positions), never from the previous result, so each setting gives one
   // map: sweeping a slider back and forth cannot ratchet the map outward or inward, and the opening settings give back the
@@ -400,8 +409,9 @@ export class TuneMode {
   }
 
   // ---- panel (index.html #tune)
-  show() { const $ = this.ctx.$; $('tune').hidden = false; if (!this.wired) this.wire(); this.showValues(); }
-  hide() { this.ctx.$('tune').hidden = true; }
+  // the settings live in the Tune tab, always there (2026-11-30): show fills them in, nothing is hidden or shown
+  show() { this.initParams(); if (!this.wired) this.wire(); this.showValues(); this.shownOnce = true; }
+  hide() { }
   showValues() {
     const $ = this.ctx.$, P = this.P, f = { k: String, epochs: String, gamma: (v) => (+v).toFixed(1), negRate: String, minDist: (v) => (+v).toFixed(2), spread: (v) => (+v).toFixed(2), restart: (v) => `×${(+v).toFixed(2)}` };
     for (const k of Object.keys(f)) { $('tu-' + k).value = P[k]; $('tu-' + k + 'v').textContent = f[k](P[k]); }
@@ -421,6 +431,7 @@ export class TuneMode {
       ['minDist', md0, `Min distance back to ${md0}: tight clumps again.`],
       ['spread', 2.5, 'Spread 2.5: the groups scale out.'],
       ['spread', sp0, `Spread back to ${sp0}. Now try the sliders yourself.`]];
+    if (!this.active) await this.ctx.ensureTuning?.(); if (!this.active) return;   // the tour runs as a tuning run
     this.demoOn = true; const btn = $('tu-demo'), cap = $('tu-demoCap'); btn.textContent = 'Stop'; cap.hidden = false;
     const wait = async (ms) => { const t = performance.now() + ms; while (this.demoOn && performance.now() < t) await new Promise((r) => setTimeout(r, 50)); };
     let done = false;
@@ -441,29 +452,34 @@ export class TuneMode {
   }
   demoStop(keepCaption = false) { const $ = this.ctx.$; this.demoOn = false; for (const x of document.querySelectorAll('#tune .demo-hl')) x.classList.remove('demo-hl'); $('tu-demo').textContent = 'Show me'; $('tu-demoCap').hidden = !keepCaption; }
   showState() {
-    const $ = this.ctx.$, S = this.S, j = S.job; if (!$('tune') || $('tune').hidden) return;
+    const $ = this.ctx.$, S = this.S, j = S.job; if (!$('tune')) return;
     if (this.d3) { $('tu-state').textContent = S.busy3 ? '3D · moving…' : S.lastMs ? `3D · done in ${S.lastMs.toFixed(0)} ms` : '3D · ready'; return; }
     $('tu-state').textContent = j ? (!this.P.anneal && this.fit.epoch - S.e0 >= this.P.epochs ? `no anneal: still moving · step ${this.fit.epoch - S.e0}` : `${j.kind === 'move' ? 'moving' : 'refitting'} · ${Math.max(0, this.fit.epoch - S.e0)} / ${this.P.epochs}`) : S.lastMs ? `done in ${S.lastMs.toFixed(0)} ms` : 'ready';
   }
   wire() {
-    this.wired = true; const $ = this.ctx.$, P = this.P, custom = () => { $('tu-preset').value = 'custom'; };
-    const on = (key, parse, after) => $('tu-' + key).addEventListener('input', (e) => { P[key] = parse(e.target.value); custom(); after(); this.showValues(); });
-    on('k', (v) => +v, () => this.setK(P.k)); on('epochs', (v) => +v, () => this.setK(P.k));
+    this.wired = true;   // the handlers read this.P when they fire: the 2D and 3D settings are different objects
+    const $ = this.ctx.$, custom = () => { $('tu-preset').value = 'custom'; };
+    const on = (key, parse, after) => $('tu-' + key).addEventListener('input', (e) => { this.P[key] = parse(e.target.value); custom(); after(); this.showValues(); });
+    on('k', (v) => +v, () => this.setK(this.P.k)); on('epochs', (v) => +v, () => this.setK(this.P.k));
     on('lr', (v) => Math.pow(10, +v), () => this.changed()); on('gamma', (v) => +v, () => this.changed()); on('negRate', (v) => +v, () => this.changed());
-    on('minDist', (v) => +v, () => { this.AB = abFor(P); this.changed(); }); on('spread', (v) => +v, () => { this.AB = abFor(P); this.changed(); });
-    $('tu-restart').addEventListener('input', (e) => { P.restart = +e.target.value; this.showValues(); });
-    $('tu-anneal').addEventListener('change', (e) => { P.anneal = e.target.checked; custom(); this.changed(); });
-    $('tu-optimizer').addEventListener('change', (e) => { P.optimizer = e.target.value; custom(); this.changed(); });
-    $('tu-init').addEventListener('change', (e) => { P.init = e.target.value; custom(); this.changed(true); });
+    on('minDist', (v) => +v, () => { this.AB = abFor(this.P); this.changed(); }); on('spread', (v) => +v, () => { this.AB = abFor(this.P); this.changed(); });
+    $('tu-restart').addEventListener('input', (e) => { this.P.restart = +e.target.value; this.showValues(); });
+    // menus and the checkbox take their value on 'input' (2026-11-30), as the sliders always did: 'input' is the event that opens a
+    // run (main.js, capture), and opening redraws the controls from this.P, so a value left for 'change' was reset to the old one
+    // first (Spectral -> PCA ran with PCA unchanged and ended in 3 ms). A select and a checkbox fire 'input' before 'change'.
+    $('tu-anneal').addEventListener('input', (e) => { this.P.anneal = e.target.checked; custom(); this.changed(); });
+    $('tu-optimizer').addEventListener('input', (e) => { this.P.optimizer = e.target.value; custom(); this.changed(); });
+    $('tu-init').addEventListener('input', (e) => { this.P.init = e.target.value; custom(); this.changed(true); });
     $('tu-mode').addEventListener('change', (e) => { this.mode = e.target.value; this.showValues(); });
-    $('tu-preset').addEventListener('change', async (e) => { if (e.target.value === 'custom') return; const was = P.k, r = P.restart; Object.assign(P, PRESETS[e.target.value](this.nBase)); P.restart = r; this.AB = abFor(P); this.showValues(); if (P.k !== was) await this.setK(P.k); else this.changed(); });
+    $('tu-preset').addEventListener('input', async (e) => { if (e.target.value === 'custom') return; const was = this.P.k, r = this.P.restart; Object.assign(this.P, PRESETS[e.target.value](this.nBase)); this.P.restart = r; this.AB = abFor(this.P); this.showValues(); if (this.P.k !== was) await this.setK(this.P.k); else this.changed(); });
     $('tu-demo').addEventListener('click', () => (this.demoOn ? this.demoStop() : this.demo()));
     // any change by hand stops the demo (the demo's own slider moves are untrusted events)
     for (const ev of ['input', 'change']) $('tune').addEventListener(ev, (e) => { if (e.isTrusted && this.demoOn) this.demoStop(); }, true);
-    // Undo: the opening settings again, which give back the opening map exactly (finish() recognises them)
+    // Undo: the settings the page opened with. Within the first run they give back the opening map exactly (finish()
+    // recognises them); after a pause has ended a run, the map moves to a fit with those settings from where it is
     $('tu-undo').addEventListener('click', async () => {
-      const k0 = P.k, e0 = P.epochs; Object.assign(P, this.S.startP); this.AB = abFor(P); $('tu-preset').value = 'custom'; this.showValues();
-      if (P.k !== k0 || P.epochs !== e0) await this.setK(P.k); else this.changed();
+      const k0 = this.P.k, e0 = this.P.epochs; Object.assign(this.P, this.openP || this.S.startP); this.AB = abFor(this.P); $('tu-preset').value = 'custom'; this.showValues();
+      if (this.P.k !== k0 || this.P.epochs !== e0) await this.setK(this.P.k); else this.changed();
     });
   }
 }

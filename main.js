@@ -38,6 +38,8 @@ const SOURCES = {
 // your own file (upload.js): registered from this tab's saved choice before the sources are listed
 const UPLOAD = params.get('source') === 'upload' ? savedSpec() : null;
 if (UPLOAD) DATASETS.upload = { ...uploadDataset(UPLOAD), embedding: UPLOAD.embedding };
+// One rule for names shown to people (data menu, loading card, map caption): drop parentheticals. The Readouts keep the full description. (2026-11-30)
+const plainName = (t) => String(t || '').replace(/\s*\([^)]*\)/g, '').trim();
 for (const [key, D] of Object.entries(DATASETS)) SOURCES[key] = { key, what: D.what, noun: D.noun, one: D.one, feed: D.label, h1: `${D.label}: ${params.get('until') && D.time ? `the map up to a date; Play places the rest in date order` : `one map of every ${D.one}; similar ${D.noun} sit together`}`, minWords: 0, filter: `${D.what}; ${D.time ? 'in date order on a time axis by ' + D.time : 'in a fixed random order, with no time axis'}`, fresh: 60, static: true, dated: !!D.time, kind: D.kind, caps: D.caps, dim: D.dim, capRows: D.capRows, rows: +(params.get('rows') || 0), worker: './static_worker.js' };
 // A packaged copy (a shared artifact) carries recordings in rec/ and cannot reach the live feeds: the dataset comes from the
 // link's #token (artifacts pass no query string), each source reads its recording through recorded_worker.js.
@@ -49,7 +51,8 @@ if (UPLOAD && SRC) { SRC.dim = UPLOAD.dim || 384; SRC.rows = 0; }   // an upload
 if (RECORDED) { const r = RECORDED.sources[REC_KEY]; Object.assign(SRC, { recorded: `./rec/${REC_KEY}/`, worker: './recorded_worker.js', fresh: r.minutes, feed: 'a recording', h1: SRC.h1.replace(' · local relay', '') + ' · recorded ' + r.when }); addEventListener('hashchange', () => location.reload()); }
 if (SRC.numeric) setNamingMinShare(0.25);
 // Fresh start (the default): the last FRESH minutes of the firehose are fetched and embedded in the browser, the base map
-// is fitted from the first half, the second half is the playable stream, then live. `?capture=` loads a recording instead.
+// is fitted from the whole window, so it ends at the newest post, then live. `?capture=` loads a recording instead.
+// (Until 2026-11-30 the base was the first half and the second half was placed onto it while loading, with re-layouts.)
 const FRESH = params.has('capture') || params.get('fresh') === '0' ? 0 : +(params.get('fresh') || SRC.fresh || 60);
 // live sources: no Play button; the timeline is the player (pause / resume, the stream clock and the counts) and stays
 // hidden until Go live (showFooter)
@@ -70,16 +73,17 @@ const events = [];
 function logEvent(kind, detail) { const e = { t: Math.round(performance.now()), played: Math.round(playedNow() / 1000), clock: Math.round(state.clock), kind, ...detail }; events.push(e); if (events.length > 2000) events.shift(); console.info('[jet]', kind, JSON.stringify(e)); }
 // the status note sits on the map's lower right and fades 7 s after the last message, unless it is an error or work in progress (…)
 const NOTES = params.get('notes') === '1';   // the running commentary under the map, off unless asked for (2026-11-30)
-function status(msg, isError = false) { const el = $('status'); if (!isError && !LOAD.on && !NOTES) { console.info('[jet] note:', msg); el.classList.add('quiet'); return; } el.textContent = msg; if (LOAD.on) { if (isError) loadDone(true); else { $('lc-detail').textContent = msg; loadTitle(); } } el.classList.toggle('error', isError); el.classList.remove('quiet'); clearTimeout(status.t); if (!isError && !/…\s*$/.test(msg)) status.t = setTimeout(() => el.classList.add('quiet'), 7000); if (isError) document.getElementById('snapOverlay')?.remove(); if (LOAD.on && !isError) el.classList.add('quiet'); }   // while the loading card is up it carries the message
+function status(msg, isError = false) { const el = $('status'); if (!isError && !LOAD.on && !NOTES) { console.info('[jet] note:', msg); el.classList.add('quiet'); return; } el.textContent = msg; if (LOAD.on) { if (isError && !state.mapDrawn) loadDone(true); else if (isError) { /* the map is drawn: the card finishes its last step, the panel unlocks and the error stays as a note (2026-11-30) */ } else { $('lc-detail').textContent = msg; loadTitle(); } } el.classList.toggle('error', isError); el.classList.remove('quiet'); clearTimeout(status.t); if (!isError && !/…\s*$/.test(msg)) status.t = setTimeout(() => el.classList.add('quiet'), 7000); if (isError) document.getElementById('snapOverlay')?.remove(); if (LOAD.on && !isError) el.classList.add('quiet'); }   // while the loading card is up it carries the message
 // ---- the staged loading card: what is being built, which of four steps it is on, and the latest detail from status();
 // the panel (except the data menu) is greyed out and inert until the map is ready. Presentation only.
 const LOAD = { on: true, i: 0 };
 const loadSteps = () => SRC.static ? [`Loading the ${SRC.noun}`, 'Fitting the map on your GPU', 'Finding and naming regions', 'Settling into place']
   : !FRESH ? ['Loading the recording', 'Scoring the starting map', 'Finding and naming regions', 'Bringing it up to the latest post']
-  : [SRC.recorded ? 'Loading the recording' : `Fetching and embedding the last ${FRESH} min`, 'Fitting the starting map on your GPU', 'Finding and naming regions', 'Settling into place', 'Bringing it up to the latest post'];
+  : [SRC.recorded ? 'Loading the recording' : `Fetching and embedding the last ${FRESH} min`, 'Fitting the starting map on your GPU', 'Finding and naming regions', 'Settling into place' /* , 'Bringing it up to the latest post' (the base now ends at the newest post) */];
 function loadTitle() {
   const n = SRC.static ? (data?.n || SRC.rowsLoaded || 0) : data ? data.nBase : 0;
-  $('lc-title').textContent = (n ? `Laying out ${n.toLocaleString()} ${SRC.what}` : SRC.static ? `Loading ${SRC.what}` : `Building a map of ${SRC.what}`) + ` · step ${LOAD.i + 1} of ${loadSteps().length}`;
+  const what = plainName(SRC.what);   // no parentheticals on the card: 'wine reviews (Wine Enthusiast)' -> 'wine reviews' (2026-11-30)
+  $('lc-title').textContent = (n ? `Laying out ${n.toLocaleString()} ${what}` : SRC.static ? `Loading ${what}` : `Building a map of ${what}`) + ` · step ${LOAD.i + 1} of ${loadSteps().length}`;
 }
 function loadStep(i) { if (!LOAD.on) return; LOAD.i = i; $('lc-step').textContent = loadSteps()[i]; [...$('lc-bar').children].forEach((b, k) => { b.className = k < i ? 'done' : k === i ? 'now' : ''; }); loadTitle(); }
 function gate(on) { const a = document.querySelector('aside'); a.classList.toggle('loading', on); for (const el of a.querySelectorAll('.gate')) el.inert = on; }
@@ -88,12 +92,13 @@ function loadDone(failed = false) {
   // a live source opens at its latest loaded post: the card stays up while the rest of the window is placed
   if (!failed && !SRC.static && !toLatest.done) { toLatest.done = true; toLatest().catch((e) => console.error('[jet] to latest', e)).finally(() => loadDone()); return; }
   LOAD.on = false; const c = $('loadcard'); c.classList.add('gone'); setTimeout(() => { c.hidden = true; }, 700);
-  if (!failed) { gate(false); $('play').textContent = playLabel(); /* introShow(); */ }   // the "Each dot is one post…" tip is off for now; introShow stays to bring it back
+  if (!failed) { gate(false); $('play').textContent = playLabel(); /* introShow(); */ try { if (engine && data?.nBase) makeTuner().show(); } catch (e) { console.warn('[jet] tune tab', e); } }   // the Tune tab shows the map's own fit settings   // the "Each dot is one post…" tip is off for now; introShow stays to bring it back
 }
 // Live sources (2026-11-30): the page opens at the latest loaded post, not at the half-hour mark with a "Play the hour"
 // button. The posts after the starting map are placed quietly (no halos, not counted as arrivals), as Play would have,
 // in two segments with a re-layout after each, so the timeline can rewind through them once Go live shows it.
 async function toLatest() {
+  if (FRESH) return placeLatest();   // the half-window catch-up below now runs only for ?capture= recordings
   loadStep(loadSteps().length - 1);
   // Placement follows the embedding: whatever has been embedded is placed (runTo), and the map is re-laid out each time it
   // has doubled since its last layout (the same two re-layouts a cached hour gets), so the map grows on screen while the
@@ -120,6 +125,17 @@ async function toLatest() {
   state.countFrom = loadedEnd(); if (regions) regions.regions.forEach(r => { r.arr = 0; });
   updateReadouts(state.lastStats); render(); drawTimeline(); logEvent('opened at latest', { clock: Math.round(state.clock), placed: engine.n, ms: Math.round(performance.now() - t0) });
   status(`Up to the latest post · ${(engine.n - engine.deadPlaced).toLocaleString()} ${SRC.noun} on the map`);
+}
+// Live sources (2026-11-30, second change): the starting map is fitted on the whole fetched window, so it already ends at
+// the newest post. Only the posts that came in while it was being fitted are placed here, quietly and with no re-layout;
+// the usual cadence re-lays out later, as for any arrivals.
+async function placeLatest() {
+  const saved = { auto: state.autoRebuild, interval: state.interval }, t0 = performance.now();
+  state.autoRebuild = false; state.interval = 10; state.catchingUp = true; state.loadingLatest = true;
+  try { const end = loadedEnd(); if (end - state.clock >= 1 && data.n > data.nBase) await runTo(end); }
+  finally { state.autoRebuild = saved.auto; state.interval = saved.interval; state.catchingUp = false; state.loadingLatest = false; }
+  state.countFrom = loadedEnd(); if (regions) regions.regions.forEach(r => { r.arr = 0; });
+  updateReadouts(state.lastStats); render(); drawTimeline(); logEvent('opened at latest', { clock: Math.round(state.clock), placed: engine.n, afterBase: engine.n - data.nBase, ms: Math.round(performance.now() - t0) });
 }
 // ---- the one-time caption: two sentences on what the map is, dismissed for good with Got it (per browser)
 function introShow() {
@@ -193,7 +209,11 @@ function updateReadouts(st) {
 }
 
 // The footer's time axis: stream time to pixels, shared by the timeline, the lineage view and the scrub.
-function timeScale(W) { const tEnd = Math.max(loadedEnd(), data.baseSeconds + 1), yrSec = SRC.timeAxis ? SRC.timeSpan / ((SRC.timeAxis.d1 - SRC.timeAxis.d0) / YEAR_MS) : 0, binSec = SRC.timeAxis ? (SRC.timeSpan / yrSec > 6 ? yrSec : yrSec / 12) : tEnd > 3 * 3600 ? 300 : (tEnd > 1800 ? 60 : 10), nb = Math.ceil(tEnd / binSec) + 1, span = nb * binSec; return { tEnd, binSec, nb, span, bw: W / nb, xOf: (t) => t / span * W, tOf: (x) => x / W * span }; }
+function timeScale(W) { const tEnd = Math.max(loadedEnd(), data.baseSeconds + 1), yrSec = SRC.timeAxis ? SRC.timeSpan / ((SRC.timeAxis.d1 - SRC.timeAxis.d0) / YEAR_MS) : 0, binSec = SRC.timeAxis ? (SRC.timeSpan / yrSec > 6 ? yrSec : yrSec / 12) : tEnd > 3 * 3600 ? 300 : (tEnd > 1800 ? 60 : 10);
+  // live sources (2026-11-30): the loaded window fills the left half, so the play-head starts in the middle with room to move
+  // right as live posts arrive; when it reaches the right edge the axis doubles and it is back in the middle
+  let reach = 0; if (!SRC.static) { reach = 2 * Math.max(1, data.baseSeconds); while (reach < tEnd) reach *= 2; }
+  const nb = reach ? Math.ceil(reach / binSec) : Math.ceil(tEnd / binSec) + 1, span = nb * binSec; return { tEnd, tAxis: reach ? span : tEnd, binSec, nb, span, bw: W / nb, xOf: (t) => t / span * W, tOf: (x) => x / W * span }; }
 // The lineage's own axis: from the base map's end (where the first identities begin) to the loaded end, so the bands fill the width.
 function lineageScale(W) { const ts = timeScale(W), t0 = data.baseSeconds, span = Math.max(1, ts.tEnd - t0); return { ...ts, t0, xOf: (t) => (t - t0) / span * W, tOf: (x) => t0 + x / W * span }; }
 let footerMode = 'timeline';
@@ -208,7 +228,7 @@ function drawCursors(ctx, ts, top, H, bot) {
     for (let y = Math.ceil(y0 / step) * step; y <= y1; y += step) { const t = tOfDate(Date.UTC(y, 0)), x = ts.xOf(t); if (t > ts.tEnd || x < 8) continue; ctx.fillText(String(y), x, H - 4); ctx.fillRect(x, H - bot, 1, 4); }
   } else {
     const tickSec = ts.tEnd > 3 * 3600 ? 3600 : (ts.tEnd > 1800 ? 600 : 60);
-    for (let t = 0; t <= ts.tEnd; t += tickSec) { const x = ts.xOf(t); if (x < 8) continue; ctx.fillText(mmss(t), x, H - 4); ctx.fillRect(x, H - bot, 1, 4); }
+    for (let t = 0; t <= ts.tAxis; t += tickSec) { const x = ts.xOf(t); if (x < 8 || x > ts.xOf(ts.span) - 24) continue; /* ticks run on into a live source's empty half */ ctx.fillText(mmss(t), x, H - 4); ctx.fillRect(x, H - bot, 1, 4); }
   }
   ctx.fillStyle = '#ffffff'; ctx.fillRect(ts.xOf(state.clock), top, 2, H - top - bot);
   if (view.on) { ctx.fillStyle = '#ffba46'; ctx.fillRect(ts.xOf(view.T) - 1, top, 3, H - top - bot); }
@@ -1025,13 +1045,16 @@ function sourcePicker() {
   if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) sel.querySelector('option[value="opensky"]')?.remove();   // aircraft come through a relay on this machine: not on the public site
   const icon = (o) => RECORDED ? '' : o.parentElement?.label === 'Live' ? ICON_LIVE : ICON_DATA;
   let focus = -1;
+  // one line per item (2026-11-30): the name without its parenthetical ("Bluesky posts (Jetstream)" -> "Bluesky posts"), and the
+  // load time on the right in its own column (" · about 8 s" -> "8 s")
+  const parts = (t) => { const m = /^(.*?)\s*·\s*about\s+(.+)$/.exec(t || ''), name = plainName(m ? m[1] : t); return { name, eta: m ? m[2] : '' }; };
   const paint = () => {
-    const cur = sel.selectedOptions[0]; btn.innerHTML = (cur ? icon(cur) : '') + `<span class="nm">${esc(cur?.text || '')}</span>`;
+    const cur = sel.selectedOptions[0]; btn.innerHTML = (cur ? icon(cur) : '') + `<span class="nm">${esc(parts(cur?.text).name)}</span>`;
     let html = '', i = 0;
     for (const node of sel.children) {
       const opts = node.tagName === 'OPTGROUP' ? [...node.children] : [node]; if (!opts.length) continue;
       if (node.tagName === 'OPTGROUP') html += `<div class="grp">${esc(node.label)}</div>`;
-      for (const o of opts) html += `<div class="opt${i++ === focus ? ' focus' : ''}" role="option" data-v="${esc(o.value)}" aria-selected="${o.selected}">${icon(o)}<span class="nm">${esc(o.text)}</span></div>`;
+      for (const o of opts) html += `<div class="opt${i++ === focus ? ' focus' : ''}" role="option" data-v="${esc(o.value)}" aria-selected="${o.selected}">${icon(o)}<span class="nm">${esc(parts(o.text).name)}</span>${parts(o.text).eta ? `<span class="eta">${esc(parts(o.text).eta)}</span>` : ''}</div>`;
     }
     list.innerHTML = html;
   };
@@ -1106,7 +1129,7 @@ function drawPreview(col) {
   const xy = col.previewXY, n = col.previewN, s = scale, cx = c.width / 2, cy = c.height / 2, r = 1.2 * dpr;
   for (let i = 0; i < n; i++) { const x = cx + xy[2 * i] * s, y = cy - xy[2 * i + 1] * s; ctx.fillRect(x - r, y - r, 2 * r, 2 * r); }
 }
-// ---- Fresh start: fetch the last FRESH minutes from Jetstream through the worker, keep the first half for the base map.
+// ---- Fresh start: fetch the last FRESH minutes from Jetstream through the worker, all of it for the base map.
 // Resolves once the base window is complete (the worker keeps running; frames after the window are queued in `later`
 // until attachWorker takes over). Rows are time-ordered, so the window is complete when a post past its end arrives.
 // A static dataset is not played: it is shown finished. While its cloud is still up, every row is placed out of sight
@@ -1145,7 +1168,7 @@ function reloadFull(why) {
 }
 // the control that asked for the full load, opened once it is in (no second click)
 function reopen(why) {
-  if (why === 'The base map tuner') $('tunerLink')?.click(); else if (why === 'The 3D view') $('view3d')?.click();
+  if (why === 'Tuning') pickTab('t-tune'); else if (why === 'The 3D view') $('view3d')?.click();
   else if (why === 'Keep settling') { const k = $('keepSettling'); if (k && !k.checked) { k.checked = true; k.dispatchEvent(new Event('change')); } }
   else if (why === 'Colouring by how well placed') { $('mode').value = '3'; $('mode').dispatchEvent(new Event('change')); }
 }
@@ -1211,7 +1234,8 @@ function modelPicker() {
 async function switchModel(k) {
   const sel = $('textModel'); if (k === MOD.shown) return;
   if (!switchable()) { reloadWith(k); return; }
-  if (tuner?.active || cast?.on || state.tuneToggling || state.castToggling) { status('Finish tuning or leave 3D first, then switch models.'); sel.value = MOD.shown; return; }
+  if (tuner?.active) await tuneEnd();   // a tuning run ends here (it would end on its own a moment later)
+  if (tuner?.active || cast?.on || state.tuneToggling || state.castToggling) { status('Leave 3D first, then switch models.'); sel.value = MOD.shown; return; }
   const t0 = performance.now(), cached = MOD.xy.has(k), xy = await mapOf(k);
   if (!xy) { reloadWith(k); return; }
   await tuner?.settleOff();
@@ -1239,7 +1263,8 @@ function cmpMove(x) {   // at most one draw per frame, however fast the pointer 
 }
 async function compareOn(k) {
   if (!switchable()) { status('The compare needs the map of the whole table: use Full map first.'); modelOptions(); return; }
-  if (tuner?.active || cast?.on) { status('Finish tuning or leave 3D first, then compare.'); modelOptions(); return; }
+  if (tuner?.active) await tuneEnd();
+  if (tuner?.active || cast?.on) { status('Leave 3D first, then compare.'); modelOptions(); return; }
   const xy = await mapOf(k); if (!xy) { status(`No finished map of ${mshort(k)} here yet: pick it as the model once (it is fitted on your GPU), then compare.`); modelOptions(); return; }
   MOD.cmp = { right: k, x: MOD.cmp?.x ?? 0.5, frames: [] }; renderer.setCompare(MOD.gpu.get(k), data.nBase, MOD.cmp.x);
   $('chips').hidden = true; $('cmp').hidden = false; cmpLabels(); cmpPlace(); render(); modelOptions();
@@ -1294,7 +1319,7 @@ function staticUi() {
   if (!UNTIL) for (const id of ['rebuildNow', 'r-next', 'lineage-btn']) { const el = $(id); if (el) el.hidden = true; }   // nothing streams: no re-layouts, no lineage
   $('replay30').hidden = noTime() || !UNTIL; $('speed').closest('.ctl')?.setAttribute('hidden', '');
   $('replay30').textContent = 'Replay in 30 s'; $('lineage-btn').hidden = noTime() || !UNTIL;
-  if (!UNTIL) { $('m-play').hidden = $('m-relayout').hidden = true; $('m-hint').textContent = `The whole table is laid out in one go on your GPU: one UMAP fit of every ${SRC.one}, so similar ${SRC.noun} sit together.` + (SRC.timeAxis ? ` Drag back along the timeline to fit the map at an earlier date; Play then places the rest, one by one, beside their nearest neighbours by meaning (Batched RevAdopt).` : ''); }
+  if (!UNTIL) { $('m-play').hidden = $('m-relayout').hidden = $('m-place').hidden = true; for (const t of ['t-play', 't-method']) document.querySelector(`#tabs [data-tab=${t}]`).hidden = true; if (document.querySelector('#tabs [aria-selected=true]')?.hidden) pickTab('t-tune');   /* nothing streams: no playback, placing or re-layouts to set */ $('m-hint').textContent = `The whole table is laid out in one go on your GPU: one UMAP fit of every ${SRC.one}, so similar ${SRC.noun} sit together.` + (SRC.timeAxis ? ` Drag back along the timeline to fit the map at an earlier date; Play then places the rest, one by one, beside their nearest neighbours by meaning (Batched RevAdopt).` : ''); }
   if (data.catIndex) {   // coloured by the dataset's own label, named as the dataset names it
     const o = [...$('mode').options].find((x) => x.value === '0'); if (o) o.textContent = SRC.categoryName || 'label';
     $('mode').value = '0'; $('mode').dispatchEvent(new Event('change'));
@@ -1333,9 +1358,39 @@ function gpuCloudStart(axes, n) {
   const rb = d.createBuffer({ size: n * 8, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }); enc.copyBufferToBuffer(xyBuf, 0, engine.startBuf, 0, n * 8); enc.copyBufferToBuffer(xyBuf, 0, rb, 0, n * 8); d.queue.submit([enc.finish()]);
   rb.mapAsync(GPUMapMode.READ).then(() => { engine.start.set(new Float32Array(rb.getMappedRange()), 0); rb.destroy(); xyBuf.destroy(); axBuf.destroy(); uBuf.destroy(); });
 }
+// a tuning run (2026-11-30): begun by the first change in the Tune tab, with the settings from before that change
+const TUNE_PAUSE_MS = 2500;   // a run ends this long after the map has settled with nothing touched
+function tuneBegin(pre = null) {
+  if (tuner?.active) return Promise.resolve(); if (tuneBegin.p) return tuneBegin.p;
+  tuneBegin.p = (async () => {
+    if (!data?.baseXY || !engine || state.castToggling || needsLoaded('Tuning')) return; if (MOD.cmp) compareOff();
+    state.tuneToggling = true;
+    try { makeTuner(); if (renderer.mode === 6 && !cast?.on) { state.modeBeforeTune = 6; renderer.mode = 0; } await tuner.enter(pre); tuner.S.lastInput = performance.now(); }   // dots coloured by region would turn grey with no regions: topic colours while tuning
+    catch (err) { console.error(err); status(`Tuning failed: ${err.message || err}`, true); }
+    finally { state.tuneToggling = false; tuneBegin.p = null; }
+  })();
+  return tuneBegin.p;
+}
+// the change that began the run, applied once the run is on (k and the step count rebuild the neighbour graph)
+// The first change of a run is applied here, after tuneBegin: its own handler ran while the tuner was still entering and was
+// dropped. A new initialization means nothing to a warm start, so it refits from the start (2026-11-30: before, changing
+// Initialization alone ran a warm start from the current map with the old start, and the points did not move).
+async function tuneApply() { if (!tuner?.active) return; const G = tuner.d3 ? cast.fit.graph : tuner.fit.graph, refit = !!tuner.S.startP && tuner.P.init !== tuner.S.startP.init; if (G.k !== tuner.P.k || G.epochs !== tuner.P.epochs) { await tuner.setK(tuner.P.k); if (refit) tuner.changed(true); } else tuner.changed(refit); }
+async function tuneEnd() {
+  if (tuneBegin.p) await tuneBegin.p;
+  if (!tuner?.active || state.tuneToggling) return; state.tuneToggling = true;
+  try {
+    const was3 = !!tuner.d3; if (state.modeBeforeTune != null) { renderer.mode = state.modeBeforeTune; state.modeBeforeTune = null; }
+    await tuner.exit(); tuner.showValues();
+    if (was3) { status('3D tuning done · 2D keeps it'); return; }
+    if (tuner.everMoved) { data.baseMeta.handoff = { kind: 'tuned in the live map', settings: tunedToParam(tuner.P) + `_rs${tuner.P.restart}` }; if (!/tuned base/.test($('h1sub').textContent)) $('h1sub').textContent += ' · tuned base'; }
+    status('Base map tuned');
+  } catch (err) { console.error(err); status(`Tuning failed: ${err.message || err}`, true); }
+  finally { state.tuneToggling = false; }
+}
 function makeTuner() {
   if (!tuner) tuner = new TuneMode({ device: engine.device, engine, data, renderer, state, $, drawFrame, status, staticMap: !!SRC.static, get cast() { return cast; }, rebuild: (why) => doRebuild(why),
-    rebuildRegions: () => { buildRegions(); render(); }, shrinkRegions: () => shrinkRegions() });
+    rebuildRegions: () => { buildRegions(); render(); }, shrinkRegions: () => shrinkRegions(), ensureTuning: () => tuneBegin() });
   return tuner;
 }
 function staticDone() {
@@ -1367,7 +1422,7 @@ async function freshCollect(minutes, device) {   // minutes may shrink for a sou
     if (info.earliest_us > cursorUs) { cursorUs = info.earliest_us; minutes = (nowUs - cursorUs) / 60e6; }
   }
   if (HANDOFF) { cursorUs = HANDOFF.t0us; minutes = (nowUs - cursorUs) / 60e6; }   // the handed-over base fixes the window's start and the base's end
-  const col = { worker: null, minutes, cursorUs, liveStartUs: nowUs, baseEndUs: HANDOFF ? HANDOFF.baseEndUs : cursorUs + minutes * 30e6, basePosts: [], baseVecs: [], later: [], embedded: 0, fromCache: 0, done: false, axes: null, previewXY: new Float32Array(4096 * 2), previewN: 0, db: null, device, layoutN: 0, refitting: false, refits: 0, refitMs: 0 };
+  const col = { worker: null, minutes, cursorUs, liveStartUs: nowUs, baseEndUs: HANDOFF ? HANDOFF.baseEndUs : nowUs /* was cursorUs + minutes * 30e6: the first half */, lastPending: -1, readAll: false, basePosts: [], baseVecs: [], later: [], embedded: 0, fromCache: 0, done: false, axes: null, previewXY: new Float32Array(4096 * 2), previewN: 0, db: null, device, layoutN: 0, refitting: false, refits: 0, refitMs: 0 };
   // 1. the cache: posts of this hour embedded on an earlier visit; the worker then fetches only what came after them
   window.__col = col;   // debugging aid: the collection state while loading
   status('Reading the cache of the last visit…'); const tc = performance.now(); col.db = SRC.numeric || SRC.recorded || SRC.static ? null : await openCache(SOURCE); let cached = [];
@@ -1405,7 +1460,10 @@ async function freshCollect(minutes, device) {   // minutes may shrink for a sou
       else if (m.type === 'lists') col.lists = m;   // neighbour lists shipped with the dataset (arXiv): the fit searches nothing
       else if (m.type === 'peek') staticPeek(col, m);
       else if (m.type === 'ready') { SRC.agreement = m.agreement || null; SRC.rowsId = m.rowsId || null; if (m.dim) { SRC.dim = dim = m.dim; SRC.model = m.model; SRC.rowsLoaded = m.rows; SRC.rowsTotal = m.total; } if (m.baseEndUs) { tickerStop(); col.baseEndUs = m.baseEndUs; SRC.timeAxis = m.timeAxis; SRC.timeSpan = minutes * 60; SRC.colors = m.colors; SRC.categoryName = m.categoryName; } col.liveStartUs = m.liveStartUs; $('r-live').textContent = `in-browser: ${SRC.feed} direct, ${m.hf} on ${m.device} (loaded in ${(m.loadMs / 1000).toFixed(1)} s)`; status(col.fromCache ? `Fetching ${((nowUs - resumeUs) / 60e6).toFixed(0)} min since the last visit…` : `Fetching the last ${minutes} min…`); }
-      else if (m.type === 'frame') { if (col.db) writeFrame(col.db, m.hdr, m.vecs); const was = col.done; onFrame(m); if (!was && col.done) resolve(col); }
+      else if (m.type === 'frame') { if (col.db) writeFrame(col.db, m.hdr, m.vecs); const was = col.done; onFrame(m); col.lastPending = m.hdr.pendingAfter || 0;
+        if (!col.done && !SRC.static && col.readAll && !col.lastPending) { col.done = true; logEvent('window embedded', { posts: col.basePosts.length }); }   // the whole window is in, and no later post came with it
+        if (!was && col.done) { state.freshReady = true; resolve(col); } }
+      else if (m.type === 'backfilled' && !SRC.static && !col.done) { col.readAll = true; if (col.lastPending === 0 && !(state.liveStats?.stats?.pending)) { col.done = true; state.freshReady = true; logEvent('window embedded', { posts: col.basePosts.length }); resolve(col); } }   // the reader is past the window's end
       else if (m.type === 'backfilled' && SRC.static && !col.done) { col.done = true; resolve(col); }   // every row is in the base map
       else if (m.type === 'stats') { state.liveStats = { stats: m.stats, device: 'webgpu' }; if (m.stats.fetched != null && !col.basePosts.length) status(`Reading the last ${minutes} min of ${SRC.feed.replace(/^the /, '')}: ${m.stats.fetched.toLocaleString()} items read, ${(m.stats.pending || 0).toLocaleString()} kept…`); }   // Hacker News reads item by item before anything is embedded
       else if (m.type === 'log') console.log('[live worker]', m.msg);
@@ -1605,7 +1663,7 @@ async function freshBuild(device, col, cap) {
   } else if (MF && nBase === MF.n && col.lists && nBase === col.lists.n) {   // arXiv's shipped map (mapfirst.js): its graph is built from the shipped lists, nothing is fitted
     const lists = await StreamingEngine.fitBase(device, feat, nBase, dim, { a: A, b: B, steps: 0, init: MF.xy, lists: col.lists, onProgress: (m) => status(`The finished map of ${nBase.toLocaleString()} ${SRC.noun} (${m.replace('base fit: ', '')})…`) });
     fit = { ...lists, xy: MF.xy, steps: 0, shipped: true };
-  } else fit = await StreamingEngine.fitBase(device, feat, nBase, dim, { a: A, b: B, steps: 1500, lr: init ? 0.05 : 0.1, negScale: 6, init, onFrame: (xy, st, steps) => fitFrame(col, xy, st, steps), lists: col.lists && nBase === col.lists.n && orig.every((i, r) => i === r) ? col.lists : null, onProgress: (m) => status(SRC.static ? `Fitting the map of ${nBase.toLocaleString()} ${SRC.noun} (${m.replace('base fit: ', '')})…` : `Fitting the base map (${m})…`) });
+  } else fit = await StreamingEngine.fitBase(device, feat, nBase, dim, { a: A, b: B, steps: 1500, lr: init ? 0.05 : 0.1, negScale: 6, init, onFrame: (xy, st, steps) => fitFrame(col, xy, st, steps), lists: col.lists && nBase === col.lists.n && orig.every((i, r) => i === r) ? col.lists : null, onProgress: (m) => status(SRC.static ? `Fitting the map of ${nBase.toLocaleString()} ${SRC.noun} · ${m.replace('base fit: ', '')}…` : `Fitting the base map · ${m}…`) });
   if (col.lists && nBase === col.lists.n) state.shippedLists = col.lists;   // the tuner and keep settling use them too
   if (whole && !kept) {
     const meta = { modelName: MODELS[MODEL].name, fitMs: Math.round(fit.ms), steps: fit.steps, edges: fit.edges, fittedAt: new Date().toISOString() };
@@ -1633,7 +1691,7 @@ async function freshBuild(device, col, cap) {
   const N = nBase + cap, featS = new Float32Array(N * dim); featS.set(feat);
   const tS = new Float32Array(N).fill(Infinity), wallS = new Float32Array(N), replyS = new Uint8Array(N), labelS = new Uint16Array(N).fill(65535); labelS.set(lab);
   orig.forEach((i, r) => { const t = (all[i].time_us - col.cursorUs) / 1e6; tS[r] = t; wallS[r] = t; });
-  const baseSeconds = SRC.static ? Math.min(col.minutes * 60, (col.baseEndUs - col.cursorUs) / 1e6) : col.minutes * 30, fetchedAt = new Date(col.liveStartUs / 1000);
+  const baseSeconds = Math.min(col.minutes * 60, (col.baseEndUs - col.cursorUs) / 1e6), fetchedAt = new Date(col.liveStartUs / 1000);
   const baseMeta = { n_base: nBase, base_seconds: baseSeconds, originals_only: true, dropped_base_window_replies: all.length - nBase, k: 15, a: A, b: B, dim, model: SRC.model || 'sentence-transformers/all-MiniLM-L6-v2', pooling: SRC.numeric ? 'none' : 'mean', encoder: SRC.model || 'minilm', fit: fit.tuned ? 'tuned' : 'browser', ...(fit.tuned ? { tuned: fit.tuned } : {}), fit_steps: fit.steps, fit_ms: fit.ms, edges: fit.edges, labels: named.names, label_colors: named.colors, label_terms: named.terms };
   const rowsMeta = { n: nBase, duration_seconds: col.minutes * 60, t0_us: col.cursorUs, encoder: baseMeta.encoder, bases: ['fresh'], fetched_at: fetchedAt.toISOString() };
   return { N, n: nBase, nCapture: nBase, dim, nBase, encoder: baseMeta.encoder, model: baseMeta.model, k: 15, a: A, b: B, baseName: 'fresh', baseMeta, rowsMeta, t0us: col.cursorUs,
@@ -1712,33 +1770,36 @@ function parity(n = 200) {
 
 // The dataset menu works from the first moment, not only once the map is built: picking another source mid-build reloads
 // the page on it, which abandons the build (and a feed that never answers).
-// the panel's four tabs (Look, Method, Evaluation, About); the open one is remembered per browser
+// the panel's six tabs (Tune, Appearance, Playback, Method, Quality, About); the open one is remembered per browser
+let pickTab = () => {};
 function wireTabs() {
   const tabs = [...document.querySelectorAll('#tabs [role=tab]')];
-  const pick = (id, focus) => { for (const t of tabs) { const on = t.dataset.tab === id; t.setAttribute('aria-selected', on); t.tabIndex = on ? 0 : -1; $(t.dataset.tab).hidden = !on; if (on && focus) t.focus(); } try { localStorage.setItem('jet.tab', id); } catch {} };
+  const pick = (id, focus) => { for (const t of tabs) { const on = t.dataset.tab === id; t.setAttribute('aria-selected', on); t.tabIndex = on ? 0 : -1; $(t.dataset.tab).hidden = !on; if (on && focus) t.focus(); } try { localStorage.setItem('jet.tab2', id); } catch {} $('tunerLink')?.classList.toggle('on', id === 't-tune'); if (id !== 't-tune' && tuner?.active) tuneEnd(); };   // leaving Tune ends a tuning run
   for (const t of tabs) { t.addEventListener('click', () => pick(t.dataset.tab)); t.addEventListener('keydown', (e) => { const i = tabs.indexOf(t), d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (d) { e.preventDefault(); pick(tabs[(i + d + tabs.length) % tabs.length].dataset.tab, true); } }); }
-  let saved = null; try { saved = localStorage.getItem('jet.tab'); } catch {} pick(tabs.some((t) => t.dataset.tab === saved) ? saved : 't-look');
+  pickTab = (id) => pick(id);
+  // Tune is the default tab (2026-11-30); the remembered tab moved to a new key so every browser opens on Tune once
+  let saved = null; try { saved = localStorage.getItem('jet.tab2'); } catch {} pick(tabs.some((t) => t.dataset.tab === saved && !t.hidden) ? saved : 't-tune');
 }
 function wireSource() {
   wireTabs(); wireCompare();
   // 3D: cast the map into three dimensions and back at any time (cast3d.js); the 2D live map keeps running underneath
   $('view3d')?.addEventListener('click', async (e) => {
     e.preventDefault(); if (!data?.baseXY || !engine || state.castToggling) return;
-    const a = e.currentTarget; if (tuner?.active) { status('Finish tuning first (Done tuning), then cast into 3D.'); return; }
+    const a = e.currentTarget, t = a.querySelector('.t') || a; if (tuner?.active) await tuneEnd();
     if (!cast?.on && needsLoaded('The 3D view')) return; if (MOD.cmp) compareOff();
     state.castToggling = true; a.setAttribute('aria-busy', 'true');
     try {
       if (!cast) cast = new Cast3D({ device: engine.device, engine, data, renderer, state, canvas: $('map3d'), gizmoEl: $('gizmo3d'), status, staticMap: !!SRC.static });
-      if (!cast.on) { await tuner?.settleOff(); $('chips').hidden = true; a.textContent = '2D'; await cast.enter(); }
+      if (!cast.on) { await tuner?.settleOff(); $('chips').hidden = true; t.textContent = '2D'; await cast.enter(); }
       else {
-        const { changed } = await cast.exit(); $('chips').hidden = false; a.textContent = '3D';
+        const { changed } = await cast.exit(); $('chips').hidden = false; t.textContent = '3D';
         if (changed) {   // the 2D map is now the 3D map as it was seen: regions, map lists and readouts follow (one quiet rebuild if anything has arrived)
           data.baseMeta.handoff = { kind: 'flattened from the 3D view', settings: tuner?.P3 ? tunedToParam(tuner.P3) : null }; if (!/tuned base/.test($('h1sub').textContent)) $('h1sub').textContent += ' · tuned base';
           render(); if (engine.n > data.nBase) await doRebuild('3D view'); else { buildRegions(); render(); }
           status('Clusters moved: back in 2D, the map is now the 3D map flattened as it was seen');
         } else { render(); status('Back in 2D'); }
       }
-    } catch (err) { console.error(err); status(`3D failed: ${err.message || err}`, true); $('map3d').hidden = true; $('chips').hidden = false; a.textContent = '3D'; if (cast) cast.on = false; }
+    } catch (err) { console.error(err); status(`3D failed: ${err.message || err}`, true); $('map3d').hidden = true; $('chips').hidden = false; t.textContent = '3D'; if (cast) cast.on = false; }
     finally { state.castToggling = false; a.removeAttribute('aria-busy'); }
   });
   // Base map tuner: a mode of this page, on this map (tunemode.js). The button toggles it; the map never leaves the screen.
@@ -1746,18 +1807,16 @@ function wireSource() {
   { const q = new URLSearchParams(location.search).get('settle'); state.keepSettling = q != null && q !== '0'; if (q && +q > 0 && +q !== 1) state.settleLr = +q; if ($('keepSettling')) $('keepSettling').checked = state.keepSettling; }   // off unless asked for (?settle=1, or ?settle=0.06 for that learning-rate share): the map stays still
   setInterval(() => { if (state.keepSettling && MOD.shown === MODEL && !MOD.cmp && data?.baseXY && engine && !state.tuneToggling && !state.castToggling && !LOAD.on) makeTuner().settleOn().catch((e) => console.warn('[jet] keep settling', e)); }, 1000);
   $('keepSettling')?.addEventListener('change', (e) => { if (e.target.checked && needsLoaded('Keep settling')) return; state.keepSettling = e.target.checked; if (!state.keepSettling) tuner?.settleOff(); });
-  $('tunerLink')?.addEventListener('click', async (e) => {
-    e.preventDefault(); if (!data?.baseXY || !engine || state.tuneToggling || state.castToggling) return;
-    const a = e.currentTarget;   // before any await: the event's currentTarget is cleared once dispatch ends
-    if (!tuner?.active && needsLoaded('The base map tuner')) return; if (MOD.cmp) compareOff();
-    state.tuneToggling = true; a.setAttribute('aria-busy', 'true');
-    try {
-      makeTuner();
-      if (!tuner.active) { if (renderer.mode === 6 && !cast?.on) { state.modeBeforeTune = 6; renderer.mode = 0; } await tuner.enter(); a.textContent = 'Done tuning'; }   // dots coloured by region would turn grey with no regions: topic colours while tuning
-      else { const was3 = !!tuner.d3; if (state.modeBeforeTune != null) { renderer.mode = state.modeBeforeTune; state.modeBeforeTune = null; } await tuner.exit(); tuner.hide(); a.textContent = 'Base map tuner'; if (was3) { status('3D tuning done · 2D keeps it'); return; } if (tuner.everMoved) { data.baseMeta.handoff = { kind: 'tuned in the live map', settings: tunedToParam(tuner.P) + `_rs${tuner.P.restart}` }; if (!/tuned base/.test($('h1sub').textContent)) $('h1sub').textContent += ' · tuned base'; } status('Base map tuned'); }
-    } catch (err) { console.error(err); status(`Tuning failed: ${err.message || err}`, true); }
-    finally { state.tuneToggling = false; a.removeAttribute('aria-busy'); }
-  });
+  // Tune (2026-11-30): the header button opens the Tune tab. There is no mode to enter or leave: the first change in the tab
+  // starts a tuning run from the settings shown, and the run ends by itself once the map has settled and nothing has been
+  // touched for a moment (or on leaving the tab, 3D, a model switch). Until 2026-11-30 the button toggled tune mode:
+  /* $('tunerLink')?.addEventListener('click', async (e) => { ... a.textContent = 'Done tuning' ... a.textContent = 'Base map tuner' ... }); */
+  $('tunerLink')?.addEventListener('click', (e) => { e.preventDefault(); pickTab('t-tune'); $('t-tune').scrollIntoView({ block: 'nearest' }); });
+  { const box = $('tune'), mapMoving = new Set(['input', 'change']), still = new Set(['tu-mode', 'tu-restart']);   // these alone do not move the map
+    const start = (e) => { if (!tuner || !e.target.id?.startsWith('tu-') || still.has(e.target.id) || tuner?.active || !e.isTrusted && !tuner?.demoOn) return; tuneBegin({ ...tuner.P }).then(() => tuneApply()); };
+    for (const ev of mapMoving) box.addEventListener(ev, start, true);   // capture: runs before the slider's own handler changes the settings
+    $('tu-undo').addEventListener('click', start, true);
+    setInterval(() => { const T = tuner; if (T?.active && !T.demoOn && !state.tuneToggling && T.settled() && !T.S.pending && !T.S.kBusy && performance.now() - (T.S.lastInput || 0) > TUNE_PAUSE_MS) tuneEnd(); }, 250); }
   if (!RECORDED) for (const k of [...MENU_ORDER.filter((k) => DATASETS[k]), ...Object.keys(DATASETS).filter((k) => !MENU_ORDER.includes(k))]) $('srcDatasets').appendChild(new Option(DATASETS[k].label + (LOAD_S[k] ? ` · about ${LOAD_S[k]} s` : ''), k));   // quickest and most worth a look first
   if (!RECORDED) { $('srcDatasets').appendChild(new Option('Open your own file…', '__upload')); uploadUi(); }
   if (RECORDED) { const sel = $('livesrc'); sel.innerHTML = ''; for (const [k, r] of Object.entries(RECORDED.sources)) sel.add(new Option(r.label, k, false, k === REC_KEY)); sel.addEventListener('change', () => { location.hash = sel.value; }); sel.closest('.ctl').querySelector('.lbl').textContent = 'Recording'; $('golive').hidden = true; }
@@ -1838,7 +1897,10 @@ function wireTail() {
   $('growth').addEventListener('change', (e) => { renderer.growth = e.target.checked; legend(); render(); });
   $('gwin').addEventListener('input', (e) => { renderer.growthWindow = +e.target.value; $('gwinv').textContent = e.target.value; legend(); render(); });
   $('gden').addEventListener('input', (e) => { renderer.densityScale = +e.target.value; render(); });
-  $('regionsOn').addEventListener('change', (e) => { rstate.on = e.target.checked; buildRegions(); render(); });
+  // Shading (2026-11-30): the switch turns only the shaded blobs on and off; it no longer turns the regions themselves off,
+  // which took the labels, colour by region and heat with them. Off at load; the tint is painted only once it is on.
+  /* $('regionsOn').addEventListener('change', (e) => { rstate.on = e.target.checked; buildRegions(); render(); }); */
+  renderer.shade = $('regionsOn').checked; $('regionsOn').addEventListener('change', (e) => { renderer.shade = e.target.checked; render(); });
   $('regionAlpha').addEventListener('input', (e) => { renderer.regionAlpha = +e.target.value; render(); });
   $('regionSigma').addEventListener('change', (e) => { rstate.sigma = +e.target.value; $('regionSigmav').textContent = e.target.value; buildRegions(); render(); });
   $('regionSigma').addEventListener('input', (e) => { $('regionSigmav').textContent = e.target.value; });
@@ -1854,6 +1916,8 @@ function wireTail() {
     for (const n of [1, 2, 3]) { const b = document.createElement('button'); b.className = 'pill'; b.textContent = n; b.dataset.n = n; b.addEventListener('click', () => pick(n)); box.appendChild(b); }
     pick(+(params.get('words') || saved || 3), !regions); }
   $('psize').addEventListener('input', (e) => { renderer.pointPx = +e.target.value; render(); });
+  // value cells that show their slider's own number (2026-11-30: point size, fade, shading strength and others had none)
+  for (const v of document.querySelectorAll('aside .val[data-for]')) { const i = $(v.dataset.for), f = () => { v.textContent = `${+(+i.value).toFixed(2)}${v.dataset.unit || ''}`; }; i.addEventListener('input', f); i.addEventListener('change', f); f(); }
   $('dim').addEventListener('input', (e) => { renderer.dimBase = +e.target.value; render(); });
   $('scoreBins').addEventListener('click', () => {
     const thr = threshold(), bins = new Map(); for (let p = 0; p < engine.n; p++) { const b = p < data.nBase ? 'base map' : mmss(Math.floor(data.tS[p] / 600) * 600) + '+'; const e = bins.get(b) || [0, 0, []]; e[1]++; e[2].push(scores[p] * K); if (scores[p] < thr) e[0]++; bins.set(b, e); }
@@ -1868,7 +1932,7 @@ async function main() {
   loadStep(0); gate(true);
   try {
     if (!navigator.gpu) throw new Error('WebGPU is not available in this browser. Use Chrome, Edge or Safari 26 with WebGPU enabled.');
-    $('capname').textContent = SRC.static ? SRC.feed : SRC.what[0].toUpperCase() + SRC.what.slice(1);   // the map caption: what is shown, then how
+    $('capname').textContent = SRC.static ? SRC.feed : plainName(SRC.what)[0].toUpperCase() + plainName(SRC.what).slice(1);   // the map caption: what is shown, then how
     $('h1sub').textContent = SRC.h1.replace(new RegExp('^' + (SRC.feed || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ': '), '') + (TUNED ? ' · tuned base' : ''); $('r-filter').textContent = SRC.filter;
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); if (!adapter) throw new Error('No WebGPU adapter.');
     wireSource();
@@ -1897,9 +1961,9 @@ async function main() {
     countArrivals(0, data.n); setClock(data.baseSeconds); state.lastRebuildClock = data.baseSeconds; wire(); renderer.mode = +$('mode').value; loadStep(2); status('Finding the regions of the map…'); try { const r = await fetch('./nsfw_words.txt', { cache: 'no-store' }); if (r.ok) { const n = setNsfwWords(await r.text()); console.info('[jet] nsfw list', n); } } catch (e) { console.warn('[jet] nsfw list not loaded', e); } relabel(); status('Choosing how fine the regions are…'); await new Promise(r => setTimeout(r, 20)); autoLook({ grain: true }); await buildRegions(); snapOpen('base'); legend(); render(); drawTimeline(); updateReadouts(null);
     const bm = data.baseMeta, dropped = bm.dropped_base_window_replies || 0;
     if (FRESH) {
-      document.title = SRC.static ? `UMAP Instant · ${SRC.feed}` : `UMAP Instant · ${SRC.feed}, last ${FRESH} min`; $('base').parentElement.hidden = true;
+      document.title = SRC.static ? `UMAP Instant · ${SRC.feed}` : `UMAP Instant · ${SRC.feed}, last ${FRESH} min`; $('m-start').hidden = true;   /* the starting-map choice and its heading: only recordings ship several */
       $('r-capture').textContent = SRC.static ? `${SRC.feed} (${SRC.what}): ${(SRC.rowsLoaded || 0).toLocaleString()} rows, ${SRC.filter}; ${UNTIL ? `the map holds the rows up to ${tLabelDate(UNTIL)}, Play places the rest` : 'one map of every row'}` : `fresh: the last ${FRESH} min of ${SRC.feed} (${SRC.what}), fetched at ${new Date(col.liveStartUs / 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} local and embedded here · room for ${CAP.toLocaleString()} more rows`;
-      $('r-base').textContent = `${data.nBase.toLocaleString()} ${SOURCE === 'jetstream' ? 'original (non-reply) posts' : SRC.noun} from ${Math.round(col.minutes)} to ${Math.round(col.minutes / 2)} min before the fetch${SOURCE === 'jetstream' ? ' (replies are not embedded or used)' : ''}, fitted on this GPU in ${(data.fit.ms / 1000).toFixed(1)} s (${data.fit.steps} steps, ${data.fit.edges.toLocaleString()} edges, after ${col.refits} preview fits while loading) · ${data.labels.length} topic clusters` + (data.fit.tuned ? ` · tuned base layout (${data.fit.tuned}); placement and rebuilds keep the 15-neighbour lists and a, b of spread 1.2, min distance 0.03` : '') + (data.fit.handoff ? ` · base positions from the base map tuner${data.fit.handoff.settings ? ` (${data.fit.handoff.settings})` : ''}; placement and rebuilds keep the 15-neighbour lists and a, b of spread 1.2, min distance 0.03` : '');
+      $('r-base').textContent = `${data.nBase.toLocaleString()} ${SOURCE === 'jetstream' ? 'original (non-reply) posts' : SRC.noun} from the last ${Math.round(col.minutes)} min before the fetch${SOURCE === 'jetstream' ? ' (replies are not embedded or used)' : ''}, fitted on this GPU in ${(data.fit.ms / 1000).toFixed(1)} s (${data.fit.steps} steps, ${data.fit.edges.toLocaleString()} edges, after ${col.refits} preview fits while loading) · ${data.labels.length} topic clusters` + (data.fit.tuned ? ` · tuned base layout (${data.fit.tuned}); placement and rebuilds keep the 15-neighbour lists and a, b of spread 1.2, min distance 0.03` : '') + (data.fit.handoff ? ` · base positions from the base map tuner${data.fit.handoff.settings ? ` (${data.fit.handoff.settings})` : ''}; placement and rebuilds keep the 15-neighbour lists and a, b of spread 1.2, min distance 0.03` : '');
       $('r-encoder').textContent = SRC.static ? `${data.model} (${data.dim} numbers per ${SRC.one}) · ${(SRC.rowsLoaded || 0).toLocaleString()} of ${(SRC.rowsTotal || 0).toLocaleString()} rows (?rows= to change)` : SRC.numeric ? `${data.model}: ${data.dim} state features from the relay` : `${data.model} (${data.dim}-dim, mean pooling); embedded in the browser on WebGPU`;
       // the stream half of the hour and everything after it: recorded rows up to captureEnd, live rows beyond
       state.liveShift = 0; state.captureEnd = (col.liveStartUs - col.cursorUs) / 1e6; state.windowEndUs = col.liveStartUs; if (col.worker) attachWorker(col.worker); if (col.startMsg) col.worker.postMessage(col.startMsg);
@@ -1919,14 +1983,15 @@ async function main() {
         // the chips wait out the glide (laid out every frame they would cost layout time and pop in and out as the zoom
         // changes) and fade in once the map has settled
         const ch = $('chips'); state.chipsHold = true; ch.style.opacity = '0';
-        loadStep(3); crossfadeToken++; state.morphing = true; renderer.settle = 0; renderer.rmix = 0; drawFrame(); $('map').style.visibility = ch.style.visibility = ''; $('preview').hidden = true;
+        loadStep(3); crossfadeToken++; state.morphing = true; renderer.settle = 0; renderer.rmix = 0; drawFrame(); state.mapDrawn = true; $('map').style.visibility = ch.style.visibility = ''; $('preview').hidden = true;
         glide(2500, (e) => { renderer.view.cx = from.cx + (target.cx - from.cx) * e; renderer.view.cy = from.cy + (target.cy - from.cy) * e; renderer.view.scale = from.scale + (target.scale - from.scale) * e; }).then(() => {
           loadDone(); state.chipsHold = false; render(); ch.style.transition = 'opacity .45s ease'; requestAnimationFrame(() => { ch.style.opacity = ''; }); setTimeout(() => { ch.style.transition = ''; }, 600); if (SRC.static) { staticDone(); preloadMaps(); } if (UNTIL) engine.ledgerReady; });   // a rewound map: Play's placement needs the ledger; started once the glide is over
-      } else { $('map').style.visibility = $('chips').style.visibility = ''; $('preview').hidden = true; loadDone(); if (SRC.static) { staticDone(); preloadMaps(); } }
+      } else { state.mapDrawn = true; $('map').style.visibility = $('chips').style.visibility = ''; $('preview').hidden = true; loadDone(); if (SRC.static) { staticDone(); preloadMaps(); } }
       if (HANDOFF?.view) { Object.assign(renderer.view, viewFrom(HANDOFF.view, renderer.canvas.getBoundingClientRect())); render(); }   // the tuner's view, unchanged
       if (EXPORT_MF) exportMapFirst();
       dropSnapshot();   // this page's own map is drawn: the previous page's picture fades out
-      if (!SRC.static) status(HANDOFF ? `Base map from the tuner · ${(data.n - data.nBase).toLocaleString()} arriving` : `Base map fitted · ${(data.n - data.nBase).toLocaleString()} arriving`);
+      // the "· N arriving" count is gone (2026-11-30): the base now covers the whole window, so on a first load nothing is waiting to arrive
+      if (!SRC.static) status(HANDOFF ? 'Base map from the tuner' : 'Base map fitted');   // was `Base map fitted · ${(data.n - data.nBase).toLocaleString()} arriving`
     } else {
       document.title = `UMAP Instant · ${CAPTURE}`;
       const cs = data.rowsMeta.capture_stats || {};

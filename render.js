@@ -71,9 +71,18 @@ fn fitColor(s: f32) -> vec3<f32> { let bad = vec3<f32>(0.85, 0.35, 0.19); let mi
   o.p = clipOf(worldOf(ii), corners[vi], size * (0.6 + 0.4 * fade)); o.color = vec4<f32>(rgb, alpha * fade); o.uv = corners[vi]; o.ring = ring; return o;
 }
 @fragment fn fs(in: VSOut) -> @location(0) vec4<f32> {
-  let r2 = dot(in.uv, in.uv); if (r2 > 1.0) { discard; }
+  // Sharp dots (2026-11-30): a smooth one-pixel edge instead of a stair-stepped one, and on dots wider than about 8 device
+  // pixels a 1.5-pixel rim drawn more opaque than the fill, so faint overlapping dots stay distinct circles instead of a smudge.
+  // aa = one device pixel in disc units; computed before any discard (derivatives need uniform control flow).
+  let r2 = dot(in.uv, in.uv); let r = sqrt(r2); let aa = max(fwidth(r), 1e-4);
+  if (r2 > 1.0) { discard; }
   if (in.ring == 1u && r2 < 0.6) { discard; }
-  return vec4<f32>(in.color.rgb * in.color.a, in.color.a);
+  let edge = clamp((1.0 - r) / aa, 0.0, 1.0);
+  var a = in.color.a;
+  if (in.ring == 0u && aa < 0.25) { let rim = clamp((r - (1.0 - 2.5 * aa)) / aa, 0.0, 1.0); a = mix(a, min(1.0, a * 2.2), rim); }
+  a = a * edge;
+  // was: return vec4<f32>(in.color.rgb * in.color.a, in.color.a);
+  return vec4<f32>(in.color.rgb * a, a);
 }`;
 
 const SPLAT = UNI + /* wgsl */`
@@ -422,7 +431,7 @@ export class PointRenderer {
       p.setPipeline(this.pSplat); p.setBindGroup(0, this.bg.splat); p.draw(6, nHist); p.end();
     }
     const cmp = this.compare && this.bg.pointsB ? this.compare : null, cw = this.canvas.width, chh = this.canvas.height, xs = cmp ? Math.max(0, Math.min(cw, Math.round(cmp.x * cw))) : cw;
-    const tints = this.regions && this.bg.tint && this.regionAlpha > 0 && !cmp;   // region shading belongs to one map: off while comparing
+    const tints = this.shade && this.regions && this.bg.tint && this.regionAlpha > 0 && !cmp;   // shade: the Shading switch, off at load (2026-11-30)   // region shading belongs to one map: off while comparing
     if (tints) { this.device.queue.writeBuffer(this.uniRegion, 16, new Float32Array([this.regionAlpha]));
       const p = enc.beginRenderPass({ timestampWrites: tw('tint splat'), colorAttachments: [{ view: this.tintTex.createView(), clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }] });
       p.setPipeline(this.pTint); p.setBindGroup(0, this.bg.tint); p.setIndexBuffer(this.quadIdx, 'uint16'); p.drawIndexed(6, this.data.nBase); p.end();

@@ -157,7 +157,7 @@ export function nameClusters(posts, labelS, k, D = null) {
   return { names, terms, colors };
 }
 export function computeRegions(pos, n, opts = {}) { return runSync(computeRegionsSteps(pos, n, opts)); }
-export function* computeRegionsSteps(pos, n, { sigma = 5, tintSigma = 0, posts = null, docs = null, feat = null, dim = 0, labels = null, labelS = null, labelColors = null, palette = null, softSigma = 6, tint = 'topic', mergeTau = REGION_MERGE_TAU } = {}) {
+export function* computeRegionsSteps(pos, n, { sigma = 5, tintSigma = 0, posts = null, docs = null, feat = null, dim = 0, labels = null, labelS = null, labelColors = null, palette = null, softSigma = 6, tint = 'topic', mergeTau = REGION_MERGE_TAU, softField = false } = {}) {
   const t0 = performance.now(), g = REGION_GRID;
   let ex0 = Infinity, ex1 = -Infinity, ey0 = Infinity, ey1 = -Infinity;
   for (let i = 0; i < n; i++) { const x = pos[2 * i], y = pos[2 * i + 1]; if (x < ex0) ex0 = x; if (x > ex1) ex1 = x; if (y < ey0) ey0 = y; if (y > ey1) ey1 = y; }
@@ -190,6 +190,11 @@ export function* computeRegionsSteps(pos, n, { sigma = 5, tintSigma = 0, posts =
     return { k, id: e.id, countBase: e.count, count: e.count, arr: 0, uid: 0, prev: null, termInfo, rep, cx: e.sx / e.count, cy: e.sy / e.count, sdy: Math.sqrt(Math.max(0, e.syy / e.count - (e.sy / e.count) ** 2)), name, terms, majority, color, peak: peak[e.id], peakTint: peakT[e.id] || peak[e.id] };
   })()); }
   yield;
+  // soft field (CPU): off by default since 2026-11-30. Nothing reads `rgba` any more: the renderer paints the shading itself
+  // (region tint splat on the GPU, render.js), and this step cost every region build (and each of the grain sweep's 8 widths)
+  // a blur per region. softField: true computes it as before.
+  if (!softField) { const regionOf = (x, y) => { if (x < ex0 || x > ex1 || y < ey0 || y > ey1) return -1; const id = cl[gy(y) * g + gx(x)]; return id < 0 ? -1 : idToRegion[id]; };
+    return { g, extent: { ex0, ey0, spanX, spanY }, cl, regions, rgba: null, regionOf, ms: performance.now() - t0, sigma, softSigma, mergeTau, minPoints }; }
   // soft field: per region, blur its indicator inside an expanded bbox, weight by density relative to the region's peak, and blend by normalised sum
   const rgbSum = new Float32Array(g * g * 3), aSum = new Float32Array(g * g), pad = Math.ceil(3 * softSigma);
   const bbox = new Map(); for (let i = 0; i < g * g; i++) { const r = cl[i] >= 0 ? idToRegion[cl[i]] : -1; if (r < 0) continue; const x = i % g, y = (i / g) | 0; const b = bbox.get(r); if (!b) bbox.set(r, [x, y, x, y]); else { if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y; } }
