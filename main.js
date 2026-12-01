@@ -243,9 +243,13 @@ function drawTimeline() {
   for (const [b10, c] of state.arriveBins) counts[Math.min(nb - 1, Math.floor(b10 * 10 / binSec))] += c;
   const maxC = Math.max(1, ...counts), top = 22, bot = 18;
   for (let b = 0; b < nb; b++) { const h = (H - top - bot) * counts[b] / maxC, tb = b * binSec; ctx.fillStyle = SRC.static && tb < data.baseSeconds ? '#4a5a74' : (tb <= state.clock ? '#7d8da6' : '#3b4a60');   /* live sources: one colour up to the play-head; the starting map's half is not set apart */ ctx.fillRect(b * bw, H - bot - h, Math.max(1, bw - 0.5), h); }
-  let strandedNote = ''; const curve = strandedCurve(binSec); if (curve.size) { ctx.strokeStyle = '#f0734a'; ctx.lineWidth = 1.5; ctx.beginPath(); let first = true; const maxF = Math.max(0.05, ...curve.values());
-    for (const [b, f] of [...curve.entries()].sort((a, bb) => a[0] - bb[0])) { const x = b * bw + bw / 2, y = H - bot - (H - top - bot) * f / maxF; if (first) { ctx.moveTo(x, y); first = false; } else ctx.lineTo(x, y); } ctx.stroke();
-    strandedNote = ' · orange: misplaced'; }
+  // The misplaced share is drawn on a fixed scale (bar area = 0 to 100 % of the rows placed in that stretch), so a point
+  // never moves once drawn and its height reads the same at every moment (2026-12-01). It was scaled to its own highest
+  // point (maxF = max(0.05, ...)), so each slightly worse stretch rescaled the whole line and the earlier part sank during a
+  // fast forward although nothing there had changed.
+  let strandedNote = ''; const curve = strandedCurve(binSec); if (curve.size) { ctx.strokeStyle = '#f0734a'; ctx.lineWidth = 1.5; ctx.beginPath(); let first = true, lastF = 0;
+    for (const [b, f] of [...curve.entries()].sort((a, bb) => a[0] - bb[0])) { const x = b * bw + bw / 2, y = H - bot - (H - top - bot) * Math.min(1, f); lastF = f; if (first) { ctx.moveTo(x, y); first = false; } else ctx.lineTo(x, y); } ctx.stroke();
+    strandedNote = ` · orange: ${Math.round(100 * lastF)} % misplaced`; }   /* was ' · orange: misplaced' */
   // the stretch the rewind can show: from the oldest kept snapshot to the play-head
   if (snaps.length || live) { const lo = snaps.length ? snaps[0].clock : live.clock; ctx.fillStyle = 'rgba(255,186,70,0.35)'; ctx.fillRect(xOf(lo), top - 3, Math.max(1, xOf(state.clock) - xOf(lo)), 2); }
   drawCursors(ctx, ts, top, H, bot);
