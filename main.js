@@ -1861,7 +1861,7 @@ let pickTab = () => {};
 function wireTabs() {
   const tabs = [...document.querySelectorAll('#tabs [role=tab]')];
   const pick = (id, focus) => { for (const t of tabs) { const on = t.dataset.tab === id; t.setAttribute('aria-selected', on); t.tabIndex = on ? 0 : -1; $(t.dataset.tab).hidden = !on; if (on && focus) t.focus(); } try { localStorage.setItem('jet.tab2', id); } catch {} $('tunerLink')?.classList.toggle('on', id === 't-tune'); if (id !== 't-tune' && tuner?.active) tuneEnd(); if (id !== 't-tune') requestRelease(); };   // leaving Tune ends a tuning run and brings the labels back
-  for (const t of tabs) { t.addEventListener('click', () => pick(t.dataset.tab)); t.addEventListener('keydown', (e) => { const i = tabs.indexOf(t), d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (d) { e.preventDefault(); pick(tabs[(i + d + tabs.length) % tabs.length].dataset.tab, true); } }); }
+  for (const t of tabs) { t.addEventListener('click', () => pick(t.dataset.tab)); t.addEventListener('keydown', (e) => { const vis = tabs.filter((x) => !x.hidden), i = vis.indexOf(t), d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (d) { e.preventDefault(); pick(vis[(i + d + vis.length) % vis.length].dataset.tab, true); }   /* arrows skip hidden tabs (2026-11-30) */ }); }
   pickTab = (id) => pick(id);
   // Tune is the default tab (2026-11-30); the remembered tab moved to a new key so every browser opens on Tune once
   let saved = null; try { saved = localStorage.getItem('jet.tab2'); } catch {} pick(tabs.some((t) => t.dataset.tab === saved && !t.hidden) ? saved : 't-tune');

@@ -167,7 +167,7 @@ try { const s = JSON.parse(sessionStorage.getItem('jet.snap') || 'null'); sessio
     <div id="inspect-nbrs"></div>
   </section>
   <!-- six tabs (2026-11-30): Tune first and open by default; every row sits on one grid: label | control | value -->
-  <nav class="tabs gate" id="tabs" role="tablist"><button role="tab" data-tab="t-tune" aria-selected="true">Tune</button><button role="tab" data-tab="t-look" aria-selected="false">Appearance</button><button role="tab" data-tab="t-play" aria-selected="false">Playback</button><button role="tab" data-tab="t-method" aria-selected="false">Method</button><button role="tab" data-tab="t-eval" aria-selected="false">Quality</button><button role="tab" data-tab="t-about" aria-selected="false">About</button></nav>
+  <nav class="tabs gate" id="tabs" role="tablist"><button role="tab" data-tab="t-tune" aria-selected="true">Tune</button><button role="tab" data-tab="t-look" aria-selected="false">Appearance</button><button role="tab" data-tab="t-play" aria-selected="false">Playback</button><button role="tab" data-tab="t-method" aria-selected="false">Method</button><!-- Quality and About hidden (2026-11-30): their panes and code stay; remove hidden to bring them back --><button role="tab" data-tab="t-eval" aria-selected="false" hidden>Quality</button><button role="tab" data-tab="t-about" aria-selected="false" hidden>About</button></nav>
   <div class="tabpane controls gate" id="t-tune" role="tabpanel">
    <!-- labels only (2026-11-30): the umap-learn parameter names that sat under each label (n_neighbors, min_dist, ...) are gone; Repulsion carries its symbol, gamma -->
    <div id="tune" class="controls">
