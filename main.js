@@ -556,15 +556,46 @@ async function rebuildMovers(preAnch, preReg, R, top = 20) {
 // The regions are computed in slices of about 8 ms (regions.js runSliced) from the base positions as they are when the
 // call starts, with the old regions on screen meanwhile; then they are swapped in at once. A newer call supersedes one
 // still computing. Returns a promise for callers that animate the result (a quiet rebuild waits for it before its glide).
+// Labels held through a tuning session (2026-11-30). The first change of a session fades the labels out once; they stay out
+// through every run and every pause between runs, and come back once, at the first of: leaving the Tune tab, touching the map
+// (press, click or wheel), or TUNE_RELEASE_MS with no change. Meanwhile the regions on screen stay as they were, so every dot
+// keeps its colour, and the shading tints are off (they belong to the old layout). Each run's end works out the new regions in
+// the background (buildRegions while held: computed and kept in heldNext, not shown); the release swaps them in with the usual
+// crossfade, the labels fading in with it. Before: the regions were cleared at each run's start (labels shrank away, dots
+// turned to topic colours) and rebuilt at each run's end, so every tweak hid and re-showed them.
+const TUNE_RELEASE_MS = 15000;
+let heldNext = null;   // { key, next }: regions worked out while the labels were held
+const regionKey = () => { const p = engine.pos, n = data.nBase * 2, step = Math.max(1, Math.floor(n / 8192)); let h = 0; for (let i = 0; i < n; i += step) h = (Math.imul(h, 31) + Math.round(p[i] * 1e4)) | 0; return [h, n, rstate.sigma, rstate.soft, rstate.tau, rstate.tint, tintPx()].join('|'); };
+function holdLabels() {
+  if (state.labelsHeld) return; state.labelsHeld = true; state.releasePending = false; state.heldKey = regions ? regionKey() : null; heldNext = null;
+  rstate.focus = -1; renderer.focusRegion = -1; renderer.labelHold = true; hoverAt = null; hoverName();
+  const ch = $('chips'); ch.classList.add('held'); ch.style.transition = 'opacity .3s ease'; ch.style.opacity = '0'; render();
+}
+function requestRelease() { if (!state.labelsHeld) return; if (tuner?.active || state.tuneToggling) state.releasePending = true; else releaseLabels(); }
+async function releaseLabels() {
+  if (!state.labelsHeld) return; state.labelsHeld = false; state.releasePending = false; renderer.labelHold = false;
+  const ch = $('chips'), moved = !regions || state.heldKey !== regionKey(); ch.classList.remove('held');
+  if (moved) { state.chipsHold = true; await buildRegions(); state.chipsHold = false; }   // the regions of the tuned map (worked out already if heldNext matches), crossfading in
+  if (state.labelsHeld) return;   // a new session began meanwhile
+  ch.style.transition = 'opacity .6s ease'; requestAnimationFrame(() => { ch.style.opacity = ''; }); setTimeout(() => { if (!state.labelsHeld) ch.style.transition = ''; }, 700);
+  scheduleChips(); render();
+}
 let regionBuild = 0;
 async function buildRegions({ crossfade = true } = {}) {
   const token = ++regionBuild;
+  if (state.labelsHeld && state.tuneMode) return;   // a run is moving the map: the regions on screen stay, worked out again when it ends
   if (!rstate.on || state.tuneMode) { /* no regions while the base map is being tuned: they come back, recomputed, with Done tuning */ regions = null; renderer.setRegions(null); rstate.focus = -1; renderer.focusRegion = -1; state.rates = null; renderer.setHeat(null); showRegion(); layoutChips(); $('r-regions').textContent = 'off'; return; }
   const shipped = shippedMap();   // arXiv's shipped map: the names it shipped with, no titles read (mapfirst.js)
   if (!shipped && !data.docs) { const docs = await runSliced(docsSteps(data.posts.slice(0, data.nBase))); if (!data.docs) data.docs = docs; }   // the base posts' words and word pairs, tokenised once
-  const basePos = engine.pos.slice(0, data.nBase * 2);
-  const next = await runSliced(computeRegionsSteps(basePos, data.nBase, { sigma: rstate.sigma, tintSigma: tintPx(), softSigma: rstate.soft, tint: rstate.tint, mergeTau: rstate.tau, posts: shipped ? null : data.posts, docs: shipped ? null : data.docs, feat: shipped ? null : data.featS, dim: data.dim, labels: data.labels, labelS: data.labelS, labelColors: data.labelColors }));
-  if (shipped) { const m = nameRegions(next, MF.regions, rstate.sigma); logEvent('shipped region names', m); }
+  const key = regionKey(); let next;
+  if (heldNext?.key === key) next = heldNext.next;   // worked out while the labels were held, on this same layout
+  else {
+    const basePos = engine.pos.slice(0, data.nBase * 2);
+    next = await runSliced(computeRegionsSteps(basePos, data.nBase, { sigma: rstate.sigma, tintSigma: tintPx(), softSigma: rstate.soft, tint: rstate.tint, mergeTau: rstate.tau, posts: shipped ? null : data.posts, docs: shipped ? null : data.docs, feat: shipped ? null : data.featS, dim: data.dim, labels: data.labels, labelS: data.labelS, labelColors: data.labelColors }));
+    if (shipped) { const m = nameRegions(next, MF.regions, rstate.sigma); logEvent('shipped region names', m); }
+  }
+  if (state.labelsHeld) { if (token === regionBuild) heldNext = { key, next }; return; }   // held: keep them for the release
+  heldNext = null;
   if (token !== regionBuild || !rstate.on || state.tuneMode) return;   // superseded, or regions were switched off or tuning began meanwhile
   rstate.focus = -1; renderer.focusRegion = -1;
   prevRegions = regions; const oldS = regionS ? regionS.slice() : null; if (regionS && prevRegions) { regionPrevS = regionS.slice(); } else { regionPrevS = new Int16Array(data.N).fill(-1); }   // no regions on screen (off, or tuning): nothing to fade from; stale ids would index the new palette (black blots)
@@ -701,7 +732,7 @@ function showRegion() {
 // Chips keep their DOM elements between layouts (keyed by region) and update only what changed; layouts are
 // coalesced to one per animation frame so a flush or a toggle never rebuilds the layer in the middle of a frame.
 const chipEls = new Map(); let chipsQueued = false;
-function scheduleChips() { if (chipsQueued || state.chipsHold) return; chipsQueued = true; requestAnimationFrame(() => { chipsQueued = false; layoutChips(); }); }
+function scheduleChips() { if (chipsQueued || state.chipsHold || state.labelsHeld) return; chipsQueued = true; requestAnimationFrame(() => { chipsQueued = false; layoutChips(); }); }
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const wordSpan = (w) => { const s = document.createElement('span'); s.className = 'w'; s.textContent = w; return s; };
 // A chip that kept its region through a rebuild but got a new name trades words in three beats: the words that leave
@@ -731,6 +762,25 @@ async function animateWords(d, words) {
 }
 function focusUid() { return rstate.focus >= 0 && regions && regions.regions[rstate.focus] ? regions.regions[rstate.focus].uid : -1; }
 function focusByUid(uid) { const k = regions ? regions.regions.findIndex(r => r.uid === uid) : -1; if (k >= 0) setFocus(k); else { const e = regionHist.get(uid), last = e && e.log[e.log.length - 1]; if (e && e.ended) status(`‘${dispName(last.name)}’ ended ${mmss(e.ended.clock)}` + (e.ended.into.length ? ` → ‘${dispName(e.ended.into[0].name)}’` : '')); } }
+// Hover name (2026-11-30): pointing at a cluster with no label on screen shows its name at its centre. The pointer picks the
+// region whose centre is nearest relative to its spread (reach: 1.5 standard deviations, at least 28 px); if that region is
+// already named, nothing shows. Only region centres are tested (at most CHIP_CAP), never the points: free at any map size.
+let hoverAt = null, hoverReq = 0;
+function hoverName() {
+  const host = $('chips').parentElement; let h = $('hoverChip');
+  const hide = () => { if (h && !h.hidden) h.hidden = true; };
+  const R = view.on ? view.chips : (regions ? regions.regions : null);
+  if (!hoverAt || !R || !rstate.chips || state.tuneMode || state.labelsHeld) return hide();
+  const c = $('map'), rc = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1, v = renderer.view, W = c.clientWidth, H = c.clientHeight;
+  const sx = (x) => (x - v.cx) * v.scale / dpr + W / 2, sy = (y) => H / 2 - (y - v.cy) * v.scale / dpr, mx = hoverAt[0] - rc.left, my = hoverAt[1] - rc.top;
+  let best = null, bd = 1;
+  for (const r of R) { const reach = Math.max(28, 1.5 * r.sdy * v.scale / dpr), d = Math.hypot(sx(r.cx) - mx, sy(r.cy) - my) / reach; if (d < bd) { bd = d; best = r; } }
+  if (!best || chipShown.has(best.uid)) return hide();
+  if (!h) { h = document.createElement('div'); h.id = 'hoverChip'; h.className = 'chip lite hover'; h.innerHTML = '<i></i><span class="words"></span><small></small>'; h.hidden = true; host.appendChild(h); }
+  if (h._uid !== best.uid || h._name !== best.name) { h._uid = best.uid; h._name = best.name; h.querySelector('.words').replaceChildren(...dispName(best.name).split(' · ').map(wordSpan)); }
+  h.style.left = sx(best.cx) + 'px'; h.style.top = sy(best.cy) + 'px'; h.hidden = false;
+}
+let chipShown = new Set();   // the regions named on screen (either tier): the hover name skips them
 function layoutChips() {
   const el = $('chips'), R = view.on ? view.chips : (regions ? regions.regions : null);
   if (!R || !rstate.chips) { if (chipEls.size) { el.replaceChildren(); chipEls.clear(); } return; }
@@ -745,26 +795,62 @@ function layoutChips() {
   const zoom = Math.max(1, v.scale / (0.9 * Math.min(c.width, c.height) / Math.max(1e-9, renderer.fitExtent || 1))), cap = Math.round(CHIP_SHOW * zoom), allow = new Set();
   R.filter((r) => { const x = sx(r.cx), y = sy(r.cy); return x >= -40 && x <= W + 40 && y >= -40 && y <= H + 40; }).sort((a, b) => b.count - a.count || a.uid - b.uid)
     .forEach((r, i) => { if (i < cap || r.uid === fUid || (shown(r) && i < Math.ceil(cap * 1.25))) allow.add(r.uid); });
-  for (const r of order) {
-    if (!allow.has(r.uid)) continue;
+  // Two tiers (2026-11-30). Tier 1: the boxed chip (dot, words, count) for the largest regions, as before: CHIP_SHOW at the
+  // opening zoom, lifted above the region's points. Tier 2: every other region in view gets a plain name (no box, dot or
+  // count; dim text with a dark halo) sitting on its points, placed largest first wherever it does not touch a label already
+  // placed. No count cap: how many names show is set by the room on screen, so zooming in names more. One rule for every map.
+  const LITE_PAD = 6;   // px kept clear around a plain name, so names never sit shoulder to shoulder
+  const fits = (fx, fy, w, h) => !placed.some(q => Math.abs(q.x - fx) < (q.w + w) / 2 && Math.abs(q.y - fy) < (q.h + h) / 2);
+  const put = (r, lite) => {
     const ax = r.prev && mix < 1 ? r.prev.cx + (r.cx - r.prev.cx) * mix : r.cx, ay = r.prev && mix < 1 ? r.prev.cy + (r.cy - r.prev.cy) * mix : r.cy;
-    const fxs = sx(r.cx), fys = sy(r.cy); if (fxs < -40 || fxs > W + 40 || fys < -40 || fys > H + 40) continue;   // visibility and declutter use the final position
+    const fxs = sx(r.cx), fys = sy(r.cy); if (fxs < -40 || fxs > W + 40 || fys < -40 || fys > H + 40) return;   // visibility and declutter use the final position
     const cxs = sx(ax), cys = sy(ay);
-    // anchor the chip just above the visible spread of the region's points (1.5 standard deviations of their vertical spread, 12 to 60 px)
-    const lift = Math.min(60, Math.max(12, 1.5 * r.sdy * v.scale / dpr)) + 8, cx = cxs, cy = cys - lift, fx = fxs, fy = fys - lift;
-    const w = 7 * r.name.length + 70, h = 22; if (placed.some(q => Math.abs(q.x - fx) < (q.w + w) / 2 && Math.abs(q.y - fy) < h)) continue; placed.push({ x: fx, y: fy, w });
-    let d = chipEls.get(r.uid), words = dispName(r.name).split(' · ');
-    if (!d) {   // a new identity: the chip appears at its own place (never travels from somewhere else)
+    const all = dispName(r.name).split(' · '), words = lite ? all.slice(0, 2) : all;
+    let cx, cy, fx, fy, w, h;
+    if (!lite) {   // anchor the chip just above the visible spread of the region's points (1.5 standard deviations of their vertical spread, 12 to 60 px)
+      const lift = Math.min(60, Math.max(12, 1.5 * r.sdy * v.scale / dpr)) + 8; cx = cxs; cy = cys - lift; fx = fxs; fy = fys - lift; w = 7 * r.name.length + 70; h = 22;
+    } else {   // a plain name sits on its region's centre
+      cx = cxs; cy = cys; fx = fxs; fy = fys; w = 6.2 * words.join(' · ').length + 6 + 2 * LITE_PAD; h = 14 + 2 * LITE_PAD;
+      if (fx - w / 2 + LITE_PAD < 4 || fx + w / 2 - LITE_PAD > W - 4 || fy - h / 2 + LITE_PAD < 4 || fy + h / 2 - LITE_PAD > H - 4) return;   // a plain name is whole or absent: never cut by the map's edge
+    }
+    if (!fits(fx, fy, w, h)) return; placed.push({ x: fx, y: fy, w, h });
+    let d = chipEls.get(r.uid);
+    if (!d) {   // a new identity: the label appears at its own place (never travels from somewhere else)
       d = document.createElement('div'); d.className = 'chip'; d.innerHTML = '<i></i><span class="words"></span><small></small>'; d._words = words; d.querySelector('.words').replaceChildren(...words.map(wordSpan));
       d.addEventListener('click', (ev) => { ev.stopPropagation(); focusByUid(d._uid); }); chipEls.set(r.uid, d); el.appendChild(d);
-    } else if (d._words.join('|') !== words.join('|')) { d._words = words; animateWords(d, words); }   // renamed or re-ranked: words fade out, slide, resize, fade in
-    d._uid = r.uid; keep.add(r.uid); d.classList.remove('bye'); d.classList.toggle('sel', r.uid === fUid); d.firstChild.style.background = !view.on && state.heat !== 'off' && state.rates ? heatCss(state.rates.h[r.k]) : r.color;
+    } else if (d._words.join('|') !== words.join('|')) { d._words = words; animateWords(d, words); }   // renamed, re-ranked or changed tier: words fade out, slide, resize, fade in
+    d._uid = r.uid; keep.add(r.uid); d.classList.remove('bye'); d.classList.toggle('lite', lite); d.classList.toggle('sel', r.uid === fUid); d.firstChild.style.background = !view.on && state.heat !== 'off' && state.rates ? heatCss(state.rates.h[r.k]) : r.color;
     // counts: a chip that kept its identity counts from the old values to the new ones along the morph; a new chip fades in
     const cnt = r.prev && mix < 1 ? Math.round(r.prev.count + (r.count - r.prev.count) * mix) : r.count, arr = r.prev && mix < 1 ? Math.round(r.prev.arr + (r.arr - r.prev.arr) * mix) : r.arr;
     const html = `${cnt.toLocaleString()}${arr ? ` <b>+${arr.toLocaleString()}</b>` : ''}`, sm = d.lastChild; if (sm.dataset.h !== html) { sm.innerHTML = html; sm.dataset.h = html; }
     d.style.left = cx + 'px'; d.style.top = cy + 'px'; d.style.opacity = (!r.prev && mix < 1) ? String(mix) : '';
-    const ht = !view.on && state.heat !== 'off' && state.rates ? state.rates.h[r.k] : 0; const bc = !view.on && state.heat !== 'off' && state.rates && r.uid !== fUid ? heatCss(ht) : ''; if (d.style.borderColor !== bc) d.style.borderColor = bc;
-  }
+    const ht = !view.on && state.heat !== 'off' && state.rates ? state.rates.h[r.k] : 0; const bc = !lite && !view.on && state.heat !== 'off' && state.rates && r.uid !== fUid ? heatCss(ht) : ''; if (d.style.borderColor !== bc) d.style.borderColor = bc;
+  };
+  for (const r of order) if (allow.has(r.uid)) put(r, false);   // tier 1 first: the big regions claim their places
+  for (const r of order) if (!allow.has(r.uid)) put(r, true);    // then plain names, largest first, wherever there is room
+  chipShown = keep; if (hoverAt) hoverName();   // the view moved under a still pointer: its hover name follows
+  /* before 2026-11-30: one tier, capped at CHIP_SHOW (times the zoom):
+    for (const r of order) {
+      if (!allow.has(r.uid)) continue;
+      const ax = r.prev && mix < 1 ? r.prev.cx + (r.cx - r.prev.cx) * mix : r.cx, ay = r.prev && mix < 1 ? r.prev.cy + (r.cy - r.prev.cy) * mix : r.cy;
+      const fxs = sx(r.cx), fys = sy(r.cy); if (fxs < -40 || fxs > W + 40 || fys < -40 || fys > H + 40) continue;   // visibility and declutter use the final position
+      const cxs = sx(ax), cys = sy(ay);
+      // anchor the chip just above the visible spread of the region's points (1.5 standard deviations of their vertical spread, 12 to 60 px)
+      const lift = Math.min(60, Math.max(12, 1.5 * r.sdy * v.scale / dpr)) + 8, cx = cxs, cy = cys - lift, fx = fxs, fy = fys - lift;
+      const w = 7 * r.name.length + 70, h = 22; if (placed.some(q => Math.abs(q.x - fx) < (q.w + w) / 2 && Math.abs(q.y - fy) < h)) continue; placed.push({ x: fx, y: fy, w });
+      let d = chipEls.get(r.uid), words = dispName(r.name).split(' · ');
+      if (!d) {   // a new identity: the chip appears at its own place (never travels from somewhere else)
+        d = document.createElement('div'); d.className = 'chip'; d.innerHTML = '<i></i><span class="words"></span><small></small>'; d._words = words; d.querySelector('.words').replaceChildren(...words.map(wordSpan));
+        d.addEventListener('click', (ev) => { ev.stopPropagation(); focusByUid(d._uid); }); chipEls.set(r.uid, d); el.appendChild(d);
+      } else if (d._words.join('|') !== words.join('|')) { d._words = words; animateWords(d, words); }   // renamed or re-ranked: words fade out, slide, resize, fade in
+      d._uid = r.uid; keep.add(r.uid); d.classList.remove('bye'); d.classList.toggle('sel', r.uid === fUid); d.firstChild.style.background = !view.on && state.heat !== 'off' && state.rates ? heatCss(state.rates.h[r.k]) : r.color;
+      // counts: a chip that kept its identity counts from the old values to the new ones along the morph; a new chip fades in
+      const cnt = r.prev && mix < 1 ? Math.round(r.prev.count + (r.count - r.prev.count) * mix) : r.count, arr = r.prev && mix < 1 ? Math.round(r.prev.arr + (r.arr - r.prev.arr) * mix) : r.arr;
+      const html = `${cnt.toLocaleString()}${arr ? ` <b>+${arr.toLocaleString()}</b>` : ''}`, sm = d.lastChild; if (sm.dataset.h !== html) { sm.innerHTML = html; sm.dataset.h = html; }
+      d.style.left = cx + 'px'; d.style.top = cy + 'px'; d.style.opacity = (!r.prev && mix < 1) ? String(mix) : '';
+      const ht = !view.on && state.heat !== 'off' && state.rates ? state.rates.h[r.k] : 0; const bc = !view.on && state.heat !== 'off' && state.rates && r.uid !== fUid ? heatCss(ht) : ''; if (d.style.borderColor !== bc) d.style.borderColor = bc;
+    }
+  */
   for (const [uid, d] of chipEls) if (!keep.has(uid)) {
     if (live.has(uid)) { d.remove(); chipEls.delete(uid); }   // hidden by the declutter
     else if (!d.classList.contains('bye')) { d.classList.add('bye'); setTimeout(() => { if (d.classList.contains('bye')) { d.remove(); if (chipEls.get(uid) === d) chipEls.delete(uid); } }, 450); }   // its region is gone
@@ -1365,7 +1451,7 @@ function tuneBegin(pre = null) {
   tuneBegin.p = (async () => {
     if (!data?.baseXY || !engine || state.castToggling || needsLoaded('Tuning')) return; if (MOD.cmp) compareOff();
     state.tuneToggling = true;
-    try { makeTuner(); if (renderer.mode === 6 && !cast?.on) { state.modeBeforeTune = 6; renderer.mode = 0; } await tuner.enter(pre); tuner.S.lastInput = performance.now(); }   // dots coloured by region would turn grey with no regions: topic colours while tuning
+    try { makeTuner(); /* if (renderer.mode === 6 && !cast?.on) { state.modeBeforeTune = 6; renderer.mode = 0; } (2026-11-30: the regions stay through tuning, so region colours stay too) */ await tuner.enter(pre); tuner.S.lastInput = performance.now(); }   // dots coloured by region would turn grey with no regions: topic colours while tuning
     catch (err) { console.error(err); status(`Tuning failed: ${err.message || err}`, true); }
     finally { state.tuneToggling = false; tuneBegin.p = null; }
   })();
@@ -1390,7 +1476,7 @@ async function tuneEnd() {
 }
 function makeTuner() {
   if (!tuner) tuner = new TuneMode({ device: engine.device, engine, data, renderer, state, $, drawFrame, status, staticMap: !!SRC.static, get cast() { return cast; }, rebuild: (why) => doRebuild(why),
-    rebuildRegions: () => { buildRegions(); render(); }, shrinkRegions: () => shrinkRegions(), ensureTuning: () => tuneBegin() });
+    rebuildRegions: () => { buildRegions(); render(); }, shrinkRegions: () => shrinkRegions(), holdLabels: () => holdLabels(), ensureTuning: () => tuneBegin() });
   return tuner;
 }
 function staticDone() {
@@ -1774,7 +1860,7 @@ function parity(n = 200) {
 let pickTab = () => {};
 function wireTabs() {
   const tabs = [...document.querySelectorAll('#tabs [role=tab]')];
-  const pick = (id, focus) => { for (const t of tabs) { const on = t.dataset.tab === id; t.setAttribute('aria-selected', on); t.tabIndex = on ? 0 : -1; $(t.dataset.tab).hidden = !on; if (on && focus) t.focus(); } try { localStorage.setItem('jet.tab2', id); } catch {} $('tunerLink')?.classList.toggle('on', id === 't-tune'); if (id !== 't-tune' && tuner?.active) tuneEnd(); };   // leaving Tune ends a tuning run
+  const pick = (id, focus) => { for (const t of tabs) { const on = t.dataset.tab === id; t.setAttribute('aria-selected', on); t.tabIndex = on ? 0 : -1; $(t.dataset.tab).hidden = !on; if (on && focus) t.focus(); } try { localStorage.setItem('jet.tab2', id); } catch {} $('tunerLink')?.classList.toggle('on', id === 't-tune'); if (id !== 't-tune' && tuner?.active) tuneEnd(); if (id !== 't-tune') requestRelease(); };   // leaving Tune ends a tuning run and brings the labels back
   for (const t of tabs) { t.addEventListener('click', () => pick(t.dataset.tab)); t.addEventListener('keydown', (e) => { const i = tabs.indexOf(t), d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (d) { e.preventDefault(); pick(tabs[(i + d + tabs.length) % tabs.length].dataset.tab, true); } }); }
   pickTab = (id) => pick(id);
   // Tune is the default tab (2026-11-30); the remembered tab moved to a new key so every browser opens on Tune once
@@ -1813,10 +1899,11 @@ function wireSource() {
   /* $('tunerLink')?.addEventListener('click', async (e) => { ... a.textContent = 'Done tuning' ... a.textContent = 'Base map tuner' ... }); */
   $('tunerLink')?.addEventListener('click', (e) => { e.preventDefault(); pickTab('t-tune'); $('t-tune').scrollIntoView({ block: 'nearest' }); });
   { const box = $('tune'), mapMoving = new Set(['input', 'change']), still = new Set(['tu-mode', 'tu-restart']);   // these alone do not move the map
-    const start = (e) => { if (!tuner || !e.target.id?.startsWith('tu-') || still.has(e.target.id) || tuner?.active || !e.isTrusted && !tuner?.demoOn) return; tuneBegin({ ...tuner.P }).then(() => tuneApply()); };
+    const start = (e) => { if (e.target.id?.startsWith('tu-') && !still.has(e.target.id)) state.lastTuneInput = performance.now(); if (!tuner || !e.target.id?.startsWith('tu-') || still.has(e.target.id) || tuner?.active || !e.isTrusted && !tuner?.demoOn) return; tuneBegin({ ...tuner.P }).then(() => tuneApply()); };
     for (const ev of mapMoving) box.addEventListener(ev, start, true);   // capture: runs before the slider's own handler changes the settings
     $('tu-undo').addEventListener('click', start, true);
-    setInterval(() => { const T = tuner; if (T?.active && !T.demoOn && !state.tuneToggling && T.settled() && !T.S.pending && !T.S.kBusy && performance.now() - (T.S.lastInput || 0) > TUNE_PAUSE_MS) tuneEnd(); }, 250); }
+    setInterval(() => { const T = tuner; if (T?.active && !T.demoOn && !state.tuneToggling && T.settled() && !T.S.pending && !T.S.kBusy && performance.now() - (T.S.lastInput || 0) > TUNE_PAUSE_MS) tuneEnd();
+      if (state.labelsHeld && !T?.active && !state.tuneToggling && !T?.demoOn && (state.releasePending || performance.now() - Math.max(state.lastTuneInput || 0, T?.S?.lastInput || 0) > TUNE_RELEASE_MS)) releaseLabels(); }, 250); }
   if (!RECORDED) for (const k of [...MENU_ORDER.filter((k) => DATASETS[k]), ...Object.keys(DATASETS).filter((k) => !MENU_ORDER.includes(k))]) $('srcDatasets').appendChild(new Option(DATASETS[k].label + (LOAD_S[k] ? ` · about ${LOAD_S[k]} s` : ''), k));   // quickest and most worth a look first
   if (!RECORDED) { $('srcDatasets').appendChild(new Option('Open your own file…', '__upload')); uploadUi(); }
   if (RECORDED) { const sel = $('livesrc'); sel.innerHTML = ''; for (const [k, r] of Object.entries(RECORDED.sources)) sel.add(new Option(r.label, k, false, k === REC_KEY)); sel.addEventListener('change', () => { location.hash = sel.value; }); sel.closest('.ctl').querySelector('.lbl').textContent = 'Recording'; $('golive').hidden = true; }
@@ -1843,11 +1930,11 @@ function wire() {
   for (const id of ['im-both', 'im-neighbours', 'im-adopters']) $(id).addEventListener('change', (e) => { if (e.target.checked) { state.inspectMode = e.target.value; showInspect(); render(); } });
   const bs = $('base'); (data.rowsMeta.bases || [BASE]).forEach(b => { const o = document.createElement('option'); o.value = b; o.textContent = b.replace('base_', '').replace(/^(\d+)min/, 'first $1 min').replace(/^(\d+)posts/, 'first $1 posts').replace(/_originals\b/, ' · originals only').replace(/_(bge|gte)-small/, ' · $1-small').replace(/_minilm\b/, ' · minilm').replace(/_/g, ' · '); bs.appendChild(o); }); bs.value = BASE;
   bs.addEventListener('change', (e) => { const u = new URL(location.href); u.searchParams.set('base', e.target.value); location.href = u.toString(); });
-  c.addEventListener('wheel', (e) => { e.preventDefault(); state.viewTouched = true; const r = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1; const mx = (e.clientX - r.left) * dpr - c.width / 2, my = -((e.clientY - r.top) * dpr - c.height / 2);
+  c.addEventListener('wheel', (e) => { e.preventDefault(); requestRelease(); state.viewTouched = true; const r = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1; const mx = (e.clientX - r.left) * dpr - c.width / 2, my = -((e.clientY - r.top) * dpr - c.height / 2);
     const f = Math.exp(-e.deltaY * 0.0015), v = renderer.view; const wx = v.cx + mx / v.scale, wy = v.cy + my / v.scale; v.scale *= f; v.cx = wx - mx / v.scale; v.cy = wy - my / v.scale; render(); }, { passive: false });
-  c.addEventListener('pointerdown', (e) => { state.viewTouched = true; drag = { x: e.clientX, y: e.clientY }; moved = false; c.setPointerCapture(e.pointerId); });
-  c.addEventListener('pointermove', (e) => { if (!drag) return; if (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 3) moved = true; const dpr = window.devicePixelRatio || 1, v = renderer.view; v.cx -= (e.clientX - drag.x) * dpr / v.scale; v.cy += (e.clientY - drag.y) * dpr / v.scale; drag = { x: e.clientX, y: e.clientY }; render(); });
-  c.addEventListener('pointerup', () => { drag = null; }); c.addEventListener('dblclick', () => { renderer.fitTo(data.baseXY); render(); });
+  c.addEventListener('pointerdown', (e) => { requestRelease(); hoverAt = null; hoverName(); state.viewTouched = true; drag = { x: e.clientX, y: e.clientY }; moved = false; c.setPointerCapture(e.pointerId); });
+  c.addEventListener('pointermove', (e) => { if (!drag) { hoverAt = [e.clientX, e.clientY]; if (!hoverReq) hoverReq = requestAnimationFrame(() => { hoverReq = 0; hoverName(); }); return; } if (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 3) moved = true; const dpr = window.devicePixelRatio || 1, v = renderer.view; v.cx -= (e.clientX - drag.x) * dpr / v.scale; v.cy += (e.clientY - drag.y) * dpr / v.scale; drag = { x: e.clientX, y: e.clientY }; render(); });
+  c.addEventListener('pointerup', () => { drag = null; }); c.addEventListener('pointerleave', () => { hoverAt = null; hoverName(); }); c.addEventListener('dblclick', () => { renderer.fitTo(data.baseXY); render(); });
   // footer canvases: a click ahead of the play-head runs the stream to that bin; a click or drag behind it rewinds the view
   for (const el of [$('timeline'), $('lineage')]) {
     let scrub = null; const scale = () => (el.id === 'lineage' ? lineageScale : timeScale)(el.clientWidth), tAt = (ev) => { const r = el.getBoundingClientRect(); return scale().tOf((ev.clientX - r.left) / r.width * el.clientWidth); };

@@ -304,7 +304,7 @@ export class PointRenderer {
     // readback buffer goes untimed.
     this.gpuTiming = false; this.gpuStats = []; this.tsFree = [];
     if (device.features.has('timestamp-query')) { this.tsSet = device.createQuerySet({ type: 'timestamp', count: 16 }); this.tsResolve = device.createBuffer({ size: 16 * 8, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }); }
-    this.mode = 0; this.pointPx = 2.0; this.dimBase = 0.35; this.recentWindow = 15; this.settle = 1; this.showStranded = false; this.threshold = 0.2;
+    this.mode = 0; this.pointPx = 4.0; /* default point size 4 (2026-11-30; was 2) */ this.dimBase = 0.35; this.recentWindow = 15; this.settle = 1; this.showStranded = false; this.threshold = 0.2;
     this.growth = false; this.growthWindow = 120; this.densityScale = 6; this.fitMid = 0.4; this.curTime = 0; this.tMin = 0; this.tMax = 1; this.flushStart = data.nBase;
     this.fitTo(data.baseXY);
   }
@@ -431,7 +431,7 @@ export class PointRenderer {
       p.setPipeline(this.pSplat); p.setBindGroup(0, this.bg.splat); p.draw(6, nHist); p.end();
     }
     const cmp = this.compare && this.bg.pointsB ? this.compare : null, cw = this.canvas.width, chh = this.canvas.height, xs = cmp ? Math.max(0, Math.min(cw, Math.round(cmp.x * cw))) : cw;
-    const tints = this.shade && this.regions && this.bg.tint && this.regionAlpha > 0 && !cmp;   // shade: the Shading switch, off at load (2026-11-30)   // region shading belongs to one map: off while comparing
+    const tints = this.shade && !this.labelHold && this.regions && this.bg.tint && this.regionAlpha > 0 && !cmp;   /* labelHold: off through a tuning session (main.js holdLabels) */   // shade: the Shading switch, off at load (2026-11-30)   // region shading belongs to one map: off while comparing
     if (tints) { this.device.queue.writeBuffer(this.uniRegion, 16, new Float32Array([this.regionAlpha]));
       const p = enc.beginRenderPass({ timestampWrites: tw('tint splat'), colorAttachments: [{ view: this.tintTex.createView(), clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }] });
       p.setPipeline(this.pTint); p.setBindGroup(0, this.bg.tint); p.setIndexBuffer(this.quadIdx, 'uint16'); p.drawIndexed(6, this.data.nBase); p.end();

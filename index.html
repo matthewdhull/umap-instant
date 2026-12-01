@@ -106,6 +106,12 @@ try { const s = JSON.parse(sessionStorage.getItem('jet.snap') || 'null'); sessio
   .tabpane h3 small { margin-left:8px; font-size:11.5px; font-weight:400; color:var(--dim) } .tabpane h3 { margin:10px 0 -2px } .tabpane > h3:first-child, .controls > h3:first-child { margin-top:2px } details.more > h3:first-of-type { margin-top:0 }
   header a.switch { display:inline-flex; align-items:center; gap:6px; padding:4px 11px 4px 9px } header a.switch .ico { width:15px; height:15px; flex:none } header a.switch.on { border-color:var(--amber); color:var(--amber) }
   .ctl > .lbl { white-space:normal; overflow:visible; line-height:1.25 } .lbl small, dt small { display:block; font-size:11.5px; color:var(--dim); line-height:1.25 }
+  /* plain region names, the second label tier (2026-11-30): no box, dot or count; dim text with a dark halo, on the region's points */
+  .chip { transition:background-color .25s, border-color .25s, color .25s, padding .25s }
+  .chip.lite { background:transparent; border-color:transparent; padding:0 2px; gap:0; color:rgba(230,237,246,.74); font-weight:500; text-shadow:0 0 1px #0b0e13, 0 0 2px #0b0e13, 0 0 4px #0b0e13, 0 0 7px rgba(11,14,19,.9) }
+  .chip.lite i, .chip.lite small { display:none } .chip.lite:hover { color:#e6edf6; border-color:transparent; cursor:pointer } .chip.lite .w + .w::before { color:rgba(159,176,198,.6) }
+  #chips.held .chip { pointer-events:none }   /* labels held out of sight through a tuning session: they never catch a click */
+  .chip.hover { pointer-events:none; color:#e6edf6; background:rgba(11,14,19,.94); border-color:rgba(255,255,255,.28); padding:2px 9px; z-index:5; text-shadow:none }   /* the hover name: temporary, so boxed and on top of any label it touches */
   .lbl .sym { font:italic 14px/1 'Latin Modern Math','STIX Two Math','Cambria Math','Times New Roman',serif; color:var(--dim); margin-left:5px; position:relative; top:-2px }   /* a parameter's symbol, typeset as in a paper (Repulsion γ, 2026-11-30); γ hangs below the baseline, so its ink centre sat ~2 px under the word's: raised 2 px */
   /* Sub-settings (2026-11-30): a row whose label is .indent belongs to the row above it. Two cues, one rule for every tab:
      proximity (4 px to its parent and siblings instead of the 12 px between settings) and a faint tree line from under the
@@ -195,7 +201,7 @@ try { const s = JSON.parse(sessionStorage.getItem('jet.snap') || 'null'); sessio
   <div class="tabpane controls gate" id="t-look" role="tabpanel" hidden>
     <div class="ctl"><span class="lbl">Colour by</span><select id="mode"><option value="6" selected>region</option><option value="0">topic</option><option value="1">when it arrived</option><option value="2">starting map or new arrival</option><option value="5">reply or original</option><option value="4">latest update</option><option value="3">how well placed</option></select></div>
     <div class="ctl"><span class="lbl">Heat</span><select id="heat"><option value="off" selected>off</option><option value="growth">fastest-growing regions</option><option value="volume">busiest regions</option></select></div>
-    <div class="ctl"><span class="lbl">Point size</span><input id="psize" type="range" min="1" max="6" step="0.2" value="2.0"><span class="val" data-for="psize"></span></div>
+    <div class="ctl"><span class="lbl">Point size</span><input id="psize" type="range" min="1" max="6" step="0.2" value="4.0"><!-- default 4 (2026-11-30; was 2.0) --><span class="val" data-for="psize"></span></div>
     <div class="ctl"><span class="lbl">Labels</span><label class="chk"><input type="checkbox" id="chipsOn" checked> name each region</label></div>
     <details class="controls more" id="g-look-more" data-remember><summary>More settings</summary>
       <h3>Regions</h3>
